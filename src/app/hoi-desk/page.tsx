@@ -8,7 +8,7 @@ export default function HOIDesk() {
   const [message, setMessage] = useState("");
 
   useEffect(() => {
-    fetch("/api/settings?key=hoi_message")
+    fetch("/api/firebase-auth/settings?key=hoi_message")
       .then((res) => res.json())
       .then((data) => {
         if (data.success && data.data) {

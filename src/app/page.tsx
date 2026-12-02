@@ -40,7 +40,7 @@ export default function Home() {
   // Fetch CMS data
   useEffect(() => {
     // 1. Fetch settings
-    fetch("/api/settings")
+    fetch("/api/firebase-auth/settings")
       .then((res) => res.json())
       .then((data) => {
         if (data.success && data.data) {
@@ -56,7 +56,7 @@ export default function Home() {
       .catch(() => {});
 
     // 2. Fetch notices
-    fetch("/api/notices")
+    fetch("/api/firebase-auth/notices?limit=3")
       .then((res) => res.json())
       .then((data) => {
         if (data.success && Array.isArray(data.data)) {
@@ -66,7 +66,7 @@ export default function Home() {
       .catch(() => {});
 
     // 3. Fetch events
-    fetch("/api/events")
+    fetch("/api/firebase-auth/events?limit=3")
       .then((res) => res.json())
       .then((data) => {
         if (data.success && Array.isArray(data.data)) {
@@ -83,9 +83,11 @@ export default function Home() {
   const [formRole, setFormRole] = useState("VISITOR");
   const [formRating, setFormRating] = useState(5);
   const [formSuccess, setFormSuccess] = useState(false);
+  const [formError, setFormError] = useState("");
 
   const handleFeedbackSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError("");
     try {
       const res = await fetch("/api/feedback", {
         method: "POST",
@@ -104,9 +106,11 @@ export default function Home() {
         setFormName("");
         setFormEmail("");
         setFormContent("");
+      } else {
+        setFormError(data.error || "Unable to submit feedback right now. Please try again later.");
       }
     } catch {
-      setFormSuccess(true); // simulated local success
+      setFormError("Network error while submitting feedback. Please verify connectivity and try again.");
     }
   };
 
@@ -705,6 +709,12 @@ export default function Home() {
                     className="bg-white border border-slate-200 px-3.5 py-2.5 rounded-xl focus:outline-none focus:border-school-blue resize-none"
                   />
                 </div>
+
+                {formError && (
+                  <div className="bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-xl text-xs font-semibold">
+                    {formError}
+                  </div>
+                )}
 
                 <button
                   type="submit"

@@ -30,13 +30,21 @@ function NoticeBoardContent() {
     setLoading(true);
     const query = new URLSearchParams();
     if (category !== "ALL") query.append("category", category);
-    if (search) query.append("search", search);
 
-    fetch(`/api/notices?${query.toString()}`)
+    fetch(`/api/firebase-auth/notices?${query.toString()}`)
       .then((res) => res.json())
       .then((data) => {
         if (data.success && Array.isArray(data.data)) {
-          setNotices(data.data);
+          const term = search.trim().toLowerCase();
+          const filtered = term
+            ? data.data.filter(
+                (n: any) =>
+                  String(n.title || "").toLowerCase().includes(term) ||
+                  String(n.content || "").toLowerCase().includes(term) ||
+                  String(n.category || "").toLowerCase().includes(term)
+              )
+            : data.data;
+          setNotices(filtered);
         }
       })
       .catch(() => {})

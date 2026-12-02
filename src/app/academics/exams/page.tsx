@@ -9,7 +9,7 @@ export default function ExamRoutine() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch("/api/routines?type=EXAM")
+    fetch("/api/firebase-auth/routines?type=EXAM")
       .then((res) => res.json())
       .then((data) => {
         if (data.success && Array.isArray(data.data)) {

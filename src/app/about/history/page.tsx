@@ -8,7 +8,7 @@ export default function SchoolHistory() {
   const [historyText, setHistoryText] = useState("");
 
   useEffect(() => {
-    fetch("/api/settings?key=school_history")
+    fetch("/api/firebase-auth/settings?key=school_history")
       .then((res) => res.json())
       .then((data) => {
         if (data.success && data.data) {

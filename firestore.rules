@@ -1,0 +1,188 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function currentUser() {
+      return get(userDocPath()).data;
+    }
+
+    // Check both JWT claims and live Firestore users/{uid} so rejected/disabled accounts
+    // are blocked immediately without waiting for the 1-hour ID token expiry.
+    function isApproved() {
+      return isSignedIn()
+        && request.auth.token.approvalStatus == 'APPROVED'
+        && request.auth.token.accountStatus == 'ACTIVE'
+        && exists(userDocPath())
+        && currentUser().approvalStatus == 'APPROVED'
+        && currentUser().accountStatus == 'ACTIVE';
+    }
+
+    function hasRole(role) {
+      return isApproved()
+        && request.auth.token.role == role
+        && currentUser().role == role;
+    }
+
+    function isAdmin() {
+      return hasRole('ADMIN');
+    }
+
+    function isFaculty() {
+      return hasRole('FACULTY');
+    }
+
+    // Server-managed identity, username index, OTP records, and faculty employeeId locks (Admin SDK only).
+    match /users/{uid} {
+      allow get: if isAdmin()
+        || (isSignedIn()
+            && request.auth.uid == uid
+            && resource.data.accountStatus == 'ACTIVE'
+            && resource.data.approvalStatus != 'REJECTED');
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /usernames/{username} {
+      allow read, write: if false;
+    }
+
+    match /otp_verifications/{username} {
+      allow read, write: if false;
+    }
+
+    match /faculty_directory_links/{employeeId} {
+      allow read, write: if false;
+    }
+
+    // Staff directory (strictly public active records for non-admins; never store email, phone, mobile, or linkedUid).
+    match /teacher_directory/{employeeId} {
+      allow read: if resource.data.isActive == true || isAdmin();
+      allow create, update: if isAdmin()
+        && !request.resource.data.keys().hasAny(['email', 'phone', 'mobile', 'linkedUid']);
+      allow delete: if isAdmin();
+    }
+
+    match /smc_members/{memberId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /managing_committee_members/{memberId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // School settings are served exclusively through /api/firebase-auth/settings (Admin SDK)
+    // so private keys, full listing, and updatedByUid metadata cannot leak via Client SDK.
+    match /web_settings/{settingKey} {
+      allow read, write: if false;
+    }
+
+    // Academic announcements & resources: server-only writes via Admin SDK APIs.
+    // Public/Students see PUBLISHED only; Faculty additionally see only their own unpublished docs.
+    match /notices/{noticeId} {
+      allow read: if resource.data.status == 'PUBLISHED'
+        || isAdmin()
+        || (isFaculty() && resource.data.authorUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /events/{eventId} {
+      allow read: if resource.data.status == 'PUBLISHED'
+        || isAdmin()
+        || (isFaculty() && resource.data.authorUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /routines/{routineId} {
+      allow read: if resource.data.status == 'PUBLISHED'
+        || isAdmin()
+        || (isFaculty() && resource.data.facultyUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /homeworks/{homeworkId} {
+      allow read: if resource.data.status == 'PUBLISHED'
+        || isAdmin()
+        || (isFaculty() && resource.data.facultyUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /assignments/{assignmentId} {
+      allow read: if resource.data.status == 'PUBLISHED'
+        || isAdmin()
+        || (isFaculty() && resource.data.facultyUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /study_materials/{materialId} {
+      allow read: if resource.data.status == 'PUBLISHED'
+        || isAdmin()
+        || (isFaculty() && resource.data.facultyUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /videos/{videoId} {
+      allow read: if resource.data.status == 'PUBLISHED'
+        || isAdmin()
+        || (isFaculty() && resource.data.facultyUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    // Results & Attendance are strictly Admin SDK API-only (/api/firebase-auth/results & /attendance)
+    // to enforce class/ownership isolation, field projection (hiding staff UIDs), and server calculations.
+    match /results/{resultId} {
+      allow read, write: if false;
+    }
+
+    match /attendance/{attendanceId} {
+      allow read, write: if false;
+    }
+
+    // Portal workflows & PII submissions: all mutations run strictly through Admin SDK APIs.
+    match /applications/{applicationId} {
+      allow read: if isAdmin()
+        || (hasRole('STUDENT') && resource.data.studentUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /complaints/{complaintId} {
+      allow read: if isAdmin()
+        || (hasRole('STUDENT') && resource.data.studentUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /contact_requests/{requestId} {
+      allow read: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /feedbacks/{feedbackId} {
+      allow read: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /newsletter_subscribers/{subscriberId} {
+      allow read: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /alumni_profiles/{alumniId} {
+      allow read: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Deny everything else by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

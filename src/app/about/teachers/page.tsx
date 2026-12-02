@@ -129,14 +129,6 @@ const OFFICIAL_STAFF_LIST: Teacher[] = [
     qualification: "B.A., D.El.Ed.",
     subjects: "Geography",
     category: "PARA TEACHER"
-  },
-  {
-    id: "17",
-    name: "MD. NISAR",
-    designation: "COMPUTER TEACHER",
-    qualification: "M.A. (Computer)",
-    subjects: "Computer Science",
-    category: "COMPUTER TEACHER"
   }
 ];
 
@@ -172,35 +164,66 @@ export default function TeachersPage() {
   };
 
   useEffect(() => {
-    fetch("/api/teachers")
-      .then((res) => res.json())
-      .then((data) => {
-        const storedPhotos = getStoredPhotos();
-        
-        let mergedList = OFFICIAL_STAFF_LIST.map((staff) => {
-          // Check if DB has data for this staff
-          const dbItem = data.success && Array.isArray(data.data) 
-            ? data.data.find((d: any) => d.name.trim().toUpperCase() === staff.name.trim().toUpperCase() || d.id === staff.id)
-            : null;
-          
-          const finalImage = storedPhotos[staff.id] || dbItem?.imageUrl || "";
-          return {
-            ...staff,
-            id: dbItem?.id || staff.id,
-            imageUrl: finalImage,
-            phone: dbItem?.phone || staff.phone,
-            email: dbItem?.email || staff.email,
-            joinDate: dbItem?.joinDate || staff.joinDate
-          };
-        });
+    const loadTeachers = async () => {
+      try {
+        let rows: Array<Record<string, unknown>> = [];
+        try {
+          const fbRes = await fetch("/api/firebase-auth/teachers?limit=50");
+          const fbData = await fbRes.json();
+          if (fbData.success && Array.isArray(fbData.data) && fbData.data.length > 0) {
+            rows = fbData.data;
+          }
+        } catch {
+          // Hybrid fallback handled below
+        }
 
-        setTeachers(mergedList);
-      })
-      .catch(() => {
+        if (rows.length === 0) {
+          const pbRes = await fetch("/api/teachers");
+          const pbData = await pbRes.json();
+          if (pbData.success && Array.isArray(pbData.data)) {
+            rows = pbData.data;
+          }
+        }
+
         const storedPhotos = getStoredPhotos();
-        setTeachers(OFFICIAL_STAFF_LIST.map(t => ({ ...t, imageUrl: storedPhotos[t.id] || "" })));
-      })
-      .finally(() => setLoading(false));
+        if (rows.length > 0) {
+          const liveList: Teacher[] = rows.map((d) => {
+            const key = String(d.employeeId || d.id || "");
+            const des = String(d.designation || "").toUpperCase();
+            let category = "ASSISTANT TEACHER";
+            if (des.includes("HEAD MASTER")) category = "HEAD MASTER";
+            else if (des.includes("PARA TEACHER")) category = "PARA TEACHER";
+            else if (des.includes("COMPUTER")) category = "COMPUTER TEACHER";
+            else if (des.includes("CLERK") || des.includes("GR. D") || des.includes("GROUP D")) {
+              category = "OFFICE & SUPPORT STAFF";
+            }
+
+            return {
+              id: key,
+              name: String(d.name || ""),
+              designation: String(d.designation || ""),
+              qualification: String(d.qualification || ""),
+              subjects: String(d.subjects || ""),
+              imageUrl: storedPhotos[key] || (typeof d.imageUrl === "string" ? d.imageUrl : ""),
+              phone: typeof d.phone === "string" ? d.phone : undefined,
+              email: typeof d.email === "string" ? d.email : undefined,
+              joinDate: typeof d.joinDate === "string" ? d.joinDate : undefined,
+              category,
+            };
+          });
+          setTeachers(liveList);
+        } else {
+          setTeachers(OFFICIAL_STAFF_LIST.map((t) => ({ ...t, imageUrl: storedPhotos[t.id] || "" })));
+        }
+      } catch {
+        const storedPhotos = getStoredPhotos();
+        setTeachers(OFFICIAL_STAFF_LIST.map((t) => ({ ...t, imageUrl: storedPhotos[t.id] || "" })));
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    void loadTeachers();
   }, []);
 
   // Filter teachers based on selected tab category

@@ -18,7 +18,7 @@ export default function NotificationBanner() {
   const [notices, setNotices] = useState<Notice[]>([]);
 
   useEffect(() => {
-    fetch("/api/notices")
+    fetch("/api/firebase-auth/notices?limit=5")
       .then((res) => res.json())
       .then((data) => {
         if (data.success && Array.isArray(data.data)) {
@@ -26,12 +26,7 @@ export default function NotificationBanner() {
         }
       })
       .catch(() => {
-        // Fallback notices if database is empty/fetching fails
-        setNotices([
-          { id: "1", title: "National Means-Cum-Merit Scholarship Examination (NMMSE) 2024 (For Class VIII)", category: "ADMISSIONS" },
-          { id: "2", title: "Class X Mock Board Examination Timetable published", category: "EXAMS" },
-          { id: "3", title: "Kanyashree Prakalpa (K1 & K2) Renewal Notice for 2026-27", category: "GENERAL" }
-        ]);
+        setNotices([]);
       });
   }, []);
 

@@ -40,13 +40,19 @@ export default function FacultyDashboard() {
   const [modalType, setModalType] = useState<string | null>(null); // 'homework' | 'assignment' | 'notice' | 'routine' | 'video' | 'result'
   const [editItem, setEditItem] = useState<any | null>(null);
 
+  const assignedClasses = session?.user?.assignedClasses || [];
+  const assignedClassesKey = assignedClasses.join(",");
+  const [statusBanner, setStatusBanner] = useState<{ type: "success" | "error"; message: string } | null>(null);
+
   // Common Form Fields
-  const [targetClass, setTargetClass] = useState("V");
+  const [targetClass, setTargetClass] = useState("");
   const [targetSubject, setTargetSubject] = useState("Bengali");
   const [titleText, setTitleText] = useState("");
   const [descText, setDescText] = useState("");
   const [deadlineDate, setDeadlineDate] = useState("");
+  const [taskStatus, setTaskStatus] = useState<"PUBLISHED" | "DRAFT">("PUBLISHED");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [storageFileUrl, setStorageFileUrl] = useState("");
   const [urlField, setUrlField] = useState("");
 
   // Notice Specific Fields
@@ -84,14 +90,16 @@ export default function FacultyDashboard() {
   });
 
   // Result Specific Fields
-  const [studentSearch, setStudentSearch] = useState("");
+  const [selectedStudentUid, setSelectedStudentUid] = useState("");
+  const [studentUsernameInput, setStudentUsernameInput] = useState("");
   const [studentRoll, setStudentRoll] = useState("");
   const [studentNameField, setStudentNameField] = useState("");
+  const [academicSession, setAcademicSession] = useState("");
   const [examType, setExamType] = useState("First Unit Test");
   const [subjectMarks, setSubjectMarks] = useState<any>({});
 
   // Attendance Specific Fields
-  const [attendanceClass, setAttendanceClass] = useState("V");
+  const [attendanceClass, setAttendanceClass] = useState("");
   const [attendanceDate, setAttendanceDate] = useState(new Date().toISOString().split("T")[0]);
   const [attendanceRecords, setAttendanceRecords] = useState<any[]>([]);
 
@@ -127,17 +135,22 @@ export default function FacultyDashboard() {
   useEffect(() => {
     if (status === "unauthenticated") {
       router.push("/login");
-    } else if (status === "authenticated" && session?.user?.role !== "FACULTY") {
+    } else if (
+      status === "authenticated" &&
+      (session?.user?.role !== "FACULTY" ||
+        session?.user?.approvalStatus !== "APPROVED" ||
+        session?.user?.accountStatus !== "ACTIVE")
+    ) {
       router.push("/login?error=Unauthorized");
     }
   }, [status, session, router]);
 
-  // Fetch initial data
+  // Fetch initial data and re-sync whenever assignedClasses changes
   useEffect(() => {
     if (status === "authenticated") {
       fetchData();
     }
-  }, [status]);
+  }, [status, assignedClassesKey]);
 
   const { refreshSession } = useAuth();
 
@@ -155,6 +168,27 @@ export default function FacultyDashboard() {
     }
   }, [session]);
 
+  const showBanner = (type: "success" | "error", message: string) => {
+    setStatusBanner({ type, message });
+    if (type === "success") {
+      setTimeout(() => setStatusBanner(null), 4000);
+    }
+  };
+
+  useEffect(() => {
+    if (assignedClasses.length === 0) {
+      if (attendanceClass) setAttendanceClass("");
+      if (targetClass) setTargetClass("");
+      return;
+    }
+    if (!assignedClasses.includes(attendanceClass)) {
+      setAttendanceClass(assignedClasses[0]);
+    }
+    if (!assignedClasses.includes(targetClass)) {
+      setTargetClass(assignedClasses[0]);
+    }
+  }, [assignedClasses, assignedClassesKey, attendanceClass, targetClass]);
+
   const handleUpdateContact = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editEmail) {
@@ -167,17 +201,22 @@ export default function FacultyDashboard() {
     setContactFeedback("");
 
     try {
-      const res = await fetch("/api/profile/update", {
-        method: "POST",
+      const res = await fetch("/api/firebase-auth/profile", {
+        method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: editEmail, phone: editPhone })
+        credentials: "same-origin",
+        body: JSON.stringify({ email: editEmail, mobile: editPhone })
       }).then(r => r.json());
 
       if (res.success) {
         setContactStatus("success");
-        setContactFeedback("Contact info updated successfully!");
-        fetchData();
-        if (refreshSession) refreshSession();
+        setContactFeedback(res.message || "Contact info updated successfully!");
+        if (res.message?.includes("sign in again")) {
+          setTimeout(() => void signOut(), 1500);
+        } else {
+          void fetchData();
+          if (refreshSession) void refreshSession();
+        }
       } else {
         setContactStatus("error");
         setContactFeedback(res.error || "Failed to update profile.");
@@ -192,9 +231,9 @@ export default function FacultyDashboard() {
   useEffect(() => {
     if (session?.user && teachers.length > 0) {
       const match = teachers.find(
-        (t) => 
-          (session.user.directory_record && t.id === session.user.directory_record) ||
-          (t.email && t.email.toLowerCase().trim() === session.user.email?.toLowerCase().trim())
+        (t) =>
+          (session.user.employeeId && t.employeeId === session.user.employeeId) ||
+          (session.user.directoryId && (t.employeeId === session.user.directoryId || t.id === session.user.directoryId))
       );
       if (match) {
         setTeacherProfile(match);
@@ -206,40 +245,93 @@ export default function FacultyDashboard() {
   const fetchData = async () => {
     setLoading(true);
     try {
+      const clsList = session?.user?.assignedClasses || [];
       const [
-        resHomework, resAssign, resNotice, resRoutine, resResult, 
-        resMaterial, resVideo, resStudents, resTeachers
-      ] = await Promise.all([
-        fetch("/api/homework").then(r => r.json()),
-        fetch("/api/assignments").then(r => r.json()),
-        fetch("/api/notices").then(r => r.json()),
-        fetch("/api/routines").then(r => r.json()),
-        fetch("/api/results").then(r => r.json()),
-        fetch("/api/materials").then(r => r.json()),
-        fetch("/api/videos").then(r => r.json()),
-        fetch("/api/admin/students").then(r => r.json()),
-        fetch("/api/teachers").then(r => r.json())
+        resHomework, resAssign, resNotice, resRoutine,
+        resMaterial, resVideo, resTeachers
+      ] = await Promise.allSettled([
+        fetch("/api/firebase-auth/homework?limit=50", { credentials: "same-origin" }).then(r => r.json()),
+        fetch("/api/firebase-auth/assignments?limit=50", { credentials: "same-origin" }).then(r => r.json()),
+        fetch("/api/firebase-auth/notices?limit=50", { credentials: "same-origin" }).then(r => r.json()),
+        fetch("/api/firebase-auth/routines?limit=50", { credentials: "same-origin" }).then(r => r.json()),
+        fetch("/api/firebase-auth/materials?limit=50", { credentials: "same-origin" }).then(r => r.json()),
+        fetch("/api/firebase-auth/videos?limit=50", { credentials: "same-origin" }).then(r => r.json()),
+        fetch("/api/firebase-auth/teachers?limit=50", { credentials: "same-origin" }).then(r => r.json())
       ]);
 
-      if (resHomework.success) setHomeworks(resHomework.data || []);
-      if (resAssign.success) setAssignments(resAssign.data || []);
-      if (resNotice.success) setNotices(resNotice.data || []);
-      if (resRoutine.success) setRoutines(resRoutine.data || []);
-      if (resResult.success) setResults(resResult.data || []);
-      if (resMaterial.success) {
-        const pbUrl = process.env.NEXT_PUBLIC_POCKETBASE_URL || "http://127.0.0.1:8090";
-        const formatted = (resMaterial.data || []).map((r: any) => ({
-          ...r,
-          fileUrl: r.fileUrl ? `${pbUrl}/api/files/study_materials/${r.id}/${r.fileUrl}` : ""
-        }));
-        setMaterials(formatted);
-      }
-      if (resVideo.success) setVideos(resVideo.data || []);
-      if (resStudents.success) setStudents(resStudents.data || []);
-      if (resTeachers.success) setTeachers(resTeachers.data || []);
+      const readVal = (r: PromiseSettledResult<any>) => (r.status === "fulfilled" ? r.value : null);
 
+      const clsSet = new Set(clsList);
+      const filterToAssigned = (arr: any[]) =>
+        clsList.length > 0 ? arr.filter((item: any) => clsSet.has(item.className)) : [];
+
+      const hw = readVal(resHomework);
+      if (hw?.success) setHomeworks(filterToAssigned(hw.data || []));
+      const asg = readVal(resAssign);
+      if (asg?.success) setAssignments(filterToAssigned(asg.data || []));
+      const nt = readVal(resNotice);
+      if (nt?.success) setNotices(nt.data || []);
+      const rt = readVal(resRoutine);
+      if (rt?.success) setRoutines(rt.data || []);
+      const mt = readVal(resMaterial);
+      if (mt?.success) setMaterials(filterToAssigned(mt.data || []));
+      const vd = readVal(resVideo);
+      if (vd?.success) setVideos(filterToAssigned(vd.data || []));
+      const tc = readVal(resTeachers);
+      if (tc?.success) setTeachers(tc.data || []);
+
+      if (clsList.length > 0) {
+        const [rosterResults, examResults] = await Promise.all([
+          Promise.allSettled(
+            clsList.map((cls) =>
+              fetch(`/api/firebase-auth/students/roster?className=${encodeURIComponent(cls)}&limit=50`, {
+                credentials: "same-origin"
+              }).then(r => r.json())
+            )
+          ),
+          Promise.allSettled(
+            clsList.map((cls) =>
+              fetch(`/api/firebase-auth/results?className=${encodeURIComponent(cls)}&limit=50`, {
+                credentials: "same-origin"
+              }).then(r => r.json())
+            )
+          )
+        ]);
+
+        const mergedStudents: any[] = [];
+        const seenStudentUids = new Set<string>();
+        for (const r of rosterResults) {
+          if (r.status === "fulfilled" && r.value?.success && Array.isArray(r.value.data)) {
+            for (const s of r.value.data) {
+              if (!seenStudentUids.has(s.studentUid)) {
+                seenStudentUids.add(s.studentUid);
+                mergedStudents.push(s);
+              }
+            }
+          }
+        }
+        setStudents(mergedStudents);
+
+        const mergedResults: any[] = [];
+        const seenResultIds = new Set<string>();
+        for (const r of examResults) {
+          if (r.status === "fulfilled" && r.value?.success && Array.isArray(r.value.data)) {
+            for (const item of r.value.data) {
+              if (!seenResultIds.has(item.id)) {
+                seenResultIds.add(item.id);
+                mergedResults.push(item);
+              }
+            }
+          }
+        }
+        setResults(mergedResults);
+      } else {
+        setStudents([]);
+        setResults([]);
+      }
     } catch (e) {
       console.error("Failed to load dashboard data:", e);
+      showBanner("error", "Failed to load faculty workspace datasets.");
     } finally {
       setLoading(false);
     }
@@ -247,19 +339,40 @@ export default function FacultyDashboard() {
 
   // Helper to load attendance records for selected class & date
   const loadAttendance = async (cls: string, dt: string) => {
+    if (!cls || !assignedClasses.includes(cls)) {
+      setAttendanceRecords([]);
+      return;
+    }
     try {
-      const res = await fetch(`/api/attendance?className=${cls}&date=${dt}`).then(r => r.json());
-      if (res.success && res.data.length > 0) {
-        setAttendanceRecords(res.data);
+      const [attRes, rosterRes] = await Promise.all([
+        fetch(`/api/firebase-auth/attendance?className=${encodeURIComponent(cls)}&date=${encodeURIComponent(dt)}&limit=50`, {
+          credentials: "same-origin"
+        }).then(r => r.json()),
+        fetch(`/api/firebase-auth/students/roster?className=${encodeURIComponent(cls)}&limit=50`, {
+          credentials: "same-origin"
+        }).then(r => r.json()),
+      ]);
+
+      const existingMap = new Map<string, any>();
+      if (attRes.success && Array.isArray(attRes.data)) {
+        for (const rec of attRes.data) {
+          if (rec.studentUid) existingMap.set(rec.studentUid, rec);
+        }
+      }
+
+      if (rosterRes.success && Array.isArray(rosterRes.data)) {
+        const merged = rosterRes.data.map((s: any) => {
+          const existing = existingMap.get(s.studentUid);
+          return {
+            studentUid: s.studentUid,
+            studentId: s.rollNumber ? `Roll ${s.rollNumber}` : s.studentUid,
+            studentName: s.studentName,
+            status: existing?.status || "PRESENT",
+          };
+        });
+        setAttendanceRecords(merged);
       } else {
-        // Fallback: Map from students list
-        const classStudents = students.filter(s => s.className === cls || s.className?.replace(/^Class\s+/i, "") === cls);
-        const mapped = classStudents.map(s => ({
-          studentId: s.username || s.id,
-          studentName: s.name,
-          status: "PRESENT"
-        }));
-        setAttendanceRecords(mapped);
+        setAttendanceRecords(attRes.success ? attRes.data || [] : []);
       }
     } catch (e) {
       console.error(e);
@@ -267,31 +380,43 @@ export default function FacultyDashboard() {
   };
 
   useEffect(() => {
-    if (activeTab === "attendance" && students.length > 0) {
-      loadAttendance(attendanceClass, attendanceDate);
+    if (activeTab === "attendance" && assignedClasses.length > 0) {
+      void loadAttendance(attendanceClass, attendanceDate);
     }
-  }, [activeTab, attendanceClass, attendanceDate, students]);
+  }, [activeTab, attendanceClass, attendanceDate, assignedClasses.length]);
 
   // Attendance Save handler
   const saveAttendance = async () => {
+    if (assignedClasses.length === 0) {
+      showBanner("error", "No classes are assigned to your faculty account yet.");
+      return;
+    }
+    if (attendanceRecords.length === 0) {
+      showBanner("error", "No eligible students found in this class roster.");
+      return;
+    }
     try {
-      const res = await fetch("/api/attendance", {
+      const res = await fetch("/api/firebase-auth/attendance", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
         body: JSON.stringify({
           date: attendanceDate,
           className: attendanceClass,
-          records: attendanceRecords
+          records: attendanceRecords.map((r) => ({
+            studentUid: r.studentUid,
+            status: r.status,
+          }))
         })
       }).then(r => r.json());
 
       if (res.success) {
-        alert("Attendance records saved successfully!");
+        showBanner("success", "Attendance records saved successfully!");
       } else {
-        alert("Error saving attendance: " + res.error);
+        showBanner("error", res.error || "Error saving attendance.");
       }
     } catch (e: any) {
-      alert("Failed to save: " + e.message);
+      showBanner("error", "Failed to save attendance: " + e.message);
     }
   };
 
@@ -352,65 +477,17 @@ export default function FacultyDashboard() {
   };
 
   const saveProfilePhoto = async () => {
-    if (!teacherProfile || !photoPreview) return;
-    setUploadingPhoto(true);
-
-    try {
-      const res = await fetch("/api/teachers", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: teacherProfile.id,
-          imageUrl: photoPreview
-        })
-      }).then(r => r.json());
-
-      if (res.success) {
-        alert("Profile photo updated successfully!");
-        setOriginalPhoto(null);
-        setCroppedPhoto(null);
-        // Refresh local teacher list
-        fetchData();
-      } else {
-        alert("Failed to save: " + res.error);
-      }
-    } catch (e: any) {
-      alert("Error: " + e.message);
-    } finally {
-      setUploadingPhoto(false);
-    }
+    showBanner(
+      "error",
+      "Direct Firebase Storage teacher photo upload is pending Storage rules setup; ask Admin to update teacher image URLs in the Teacher Directory."
+    );
   };
 
   const deleteProfilePhoto = async () => {
-    if (!confirm("Are you sure you want to delete your profile photo?")) return;
-    setUploadingPhoto(true);
-
-    try {
-      const res = await fetch("/api/teachers", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: teacherProfile?.id,
-          deletePhoto: true
-        })
-      }).then(r => r.json());
-
-      if (res.success) {
-        alert("Profile photo deleted successfully!");
-        setPhotoPreview(null);
-        setOriginalPhoto(null);
-        setCroppedPhoto(null);
-        setImageSizeBefore(0);
-        setImageSizeAfter(0);
-        fetchData();
-      } else {
-        alert("Failed to delete: " + res.error);
-      }
-    } catch (e: any) {
-      alert("Error: " + e.message);
-    } finally {
-      setUploadingPhoto(false);
-    }
+    showBanner(
+      "error",
+      "Teacher directory photo removal is managed by Admin via Teacher Directory."
+    );
   };
 
   // Password Change Form States
@@ -442,18 +519,20 @@ export default function FacultyDashboard() {
     setPasswordFeedback("");
 
     try {
-      const res = await fetch("/api/profile/password", {
+      const res = await fetch("/api/firebase-auth/profile/password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
         body: JSON.stringify({ oldPassword, newPassword })
       }).then(r => r.json());
 
       if (res.success) {
         setPasswordStatus("success");
-        setPasswordFeedback("Password updated successfully!");
+        setPasswordFeedback(res.message || "Password updated successfully! Please sign in again.");
         setOldPassword("");
         setNewPassword("");
         setConfirmPassword("");
+        setTimeout(() => void signOut(), 1500);
       } else {
         setPasswordStatus("error");
         setPasswordFeedback(res.error || "Failed to update password.");
@@ -480,19 +559,34 @@ export default function FacultyDashboard() {
 
         if (parsedRows.length > 0) {
           const row = parsedRows[0];
-          setStudentRoll(row.RollNumber || row.roll || "");
-          setStudentNameField(row.StudentName || row.name || "");
+          const impRoll = String(row.RollNumber || row.roll || "");
+          const impName = String(row.StudentName || row.name || "");
+          setStudentRoll(impRoll);
+          setStudentNameField(impName);
+          if (row.AcademicSession || row.academicSession) {
+            setAcademicSession(String(row.AcademicSession || row.academicSession));
+          }
           setExamType(row.ExamType || row.exam || "First Unit Test");
+
+          const matched = students.find(
+            (s) =>
+              s.className === targetClass &&
+              ((impRoll && String(s.rollNumber || "") === impRoll) ||
+                (impName && s.studentName?.toLowerCase() === impName.toLowerCase()))
+          );
+          if (matched) {
+            setSelectedStudentUid(matched.studentUid);
+          }
 
           // Map subject marks
           const marksObj: any = {};
           const subjects = getSubjectsForClass(targetClass);
           subjects.forEach(sub => {
-            const val = row[sub] || row[sub.toLowerCase()];
-            if (val !== undefined) marksObj[sub] = parseInt(val);
+            const val = row[sub] ?? row[sub.toLowerCase()];
+            if (val !== undefined && val !== "") marksObj[sub] = Number(val) || 0;
           });
           setSubjectMarks(marksObj);
-          alert("Excel marks imported successfully!");
+          showBanner("success", "Excel marks row imported into form!");
         }
       } catch (err: any) {
         alert("Error parsing Excel: " + err.message);
@@ -501,252 +595,321 @@ export default function FacultyDashboard() {
     reader.readAsBinaryString(file);
   };
 
-  // Result save handler
+  // Result save handler (Firebase: server computes totals & percentage, no auto-grade/pass threshold)
   const saveResult = async () => {
     try {
       const subjects = getSubjectsForClass(targetClass);
-      let total = 0;
-      subjects.forEach(s => {
-        total += parseInt(subjectMarks[s] || 0);
-      });
-      const percentage = (total / (subjects.length * 100)) * 100;
-      const status = percentage >= 35 ? "PASSED" : "FAILED";
-
-      const payload: any = {
-        studentName: studentNameField,
-        rollNumber: studentRoll,
-        className: targetClass,
-        examType,
-        totalMarks: total,
-        percentage,
-        status,
-        subjectMarks: JSON.stringify(subjectMarks)
-      };
-
-      let url = "/api/results";
-      let method = "POST";
-      if (editItem) {
-        payload.id = editItem.id;
+      const cleanMarks: Record<string, number> = {};
+      for (const s of subjects) {
+        cleanMarks[s] = Number(subjectMarks[s] ?? 0);
       }
 
-      const res = await fetch(url, {
-        method,
+      if (editItem) {
+        const res = await fetch(`/api/firebase-auth/results/${encodeURIComponent(editItem.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ subjectMarks: cleanMarks }),
+        }).then(r => r.json());
+
+        if (res.success) {
+          showBanner("success", "Examination result updated!");
+          setModalType(null);
+          setEditItem(null);
+          void fetchData();
+        } else {
+          showBanner("error", res.error || "Failed to update result.");
+        }
+        return;
+      }
+
+      if (!selectedStudentUid && !studentUsernameInput.trim()) {
+        showBanner("error", "Please select a student from the class roster or enter their username.");
+        return;
+      }
+      if (!academicSession.trim()) {
+        showBanner("error", "Academic Session is required (e.g. 2026 or 2025-2026).");
+        return;
+      }
+
+      const payload: Record<string, unknown> = {
+        className: targetClass,
+        examType,
+        academicSession: academicSession.trim(),
+        subjectMarks: cleanMarks,
+        ...(selectedStudentUid ? { studentUid: selectedStudentUid } : {}),
+        ...(studentUsernameInput.trim() ? { studentUsername: studentUsernameInput.trim() } : {}),
+      };
+
+      const res = await fetch("/api/firebase-auth/results", {
+        method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
+        credentials: "same-origin",
+        body: JSON.stringify(payload),
       }).then(r => r.json());
 
       if (res.success) {
-        alert("Result saved successfully!");
+        showBanner("success", "Examination result saved!");
         setModalType(null);
         setEditItem(null);
-        fetchData();
+        void fetchData();
       } else {
-        alert("Error saving: " + res.error);
+        showBanner("error", res.error || "Error saving result.");
       }
     } catch (e: any) {
-      alert("Failed: " + e.message);
+      showBanner("error", "Failed to save result: " + e.message);
     }
   };
 
   // Routine publish helper
   const saveRoutine = async () => {
     try {
-      const formData = new FormData();
-      if (editItem) formData.append("id", editItem.id);
-      formData.append("className", targetClass);
-      formData.append("type", routineType);
-      formData.append("title", titleText);
-      formData.append("status", routineStatus);
-      formData.append("schedule", JSON.stringify(gridSchedule));
-      if (selectedFile) formData.append("pdfUrl", selectedFile);
+      const url = editItem
+        ? `/api/firebase-auth/routines/${encodeURIComponent(editItem.id)}`
+        : "/api/firebase-auth/routines";
+      const method = editItem ? "PATCH" : "POST";
 
-      const res = await fetch("/api/routines", {
-        method: "POST",
-        body: formData
+      const res = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          className: targetClass,
+          type: routineType,
+          title: titleText,
+          status: routineStatus,
+          schedule: gridSchedule,
+          pdfUrl: storageFileUrl.trim() || null,
+        }),
       }).then(r => r.json());
 
       if (res.success) {
-        alert("Routine published successfully!");
+        showBanner("success", "Routine saved successfully!");
         setModalType(null);
         setEditItem(null);
-        fetchData();
+        void fetchData();
       } else {
-        alert("Error publishing routine: " + res.error);
+        showBanner("error", res.error || "Error saving routine.");
       }
     } catch (e: any) {
-      alert(e.message);
+      showBanner("error", e.message);
     }
   };
 
   // Notice save helper
   const saveNotice = async () => {
     try {
-      const formData = new FormData();
-      if (editItem) formData.append("id", editItem.id);
-      formData.append("title", titleText);
-      formData.append("category", noticeCategory);
-      
-      // Determine content based on notice type
       let finalContent = descText;
       if (noticeCategory === "Examination Notice") {
         finalContent = JSON.stringify(examTable);
       } else if (noticeCategory === "Class Routine") {
         finalContent = JSON.stringify(noticeTimetable);
       }
-      
-      formData.append("content", finalContent);
-      formData.append("status", noticeStatus);
-      formData.append("publishDate", publishSchedule || new Date().toISOString());
-      if (selectedFile) formData.append("pdfUrl", selectedFile);
 
-      // Create / Edit
-      const url = editItem ? `/api/notices?id=${editItem.id}` : "/api/notices";
-      // We will parse standard post
-      const res = await fetch("/api/notices", {
-        method: "POST",
-        body: formData
+      const url = editItem
+        ? `/api/firebase-auth/notices/${encodeURIComponent(editItem.id)}`
+        : "/api/firebase-auth/notices";
+      const method = editItem ? "PATCH" : "POST";
+
+      const res = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          title: titleText,
+          category: noticeCategory,
+          content: finalContent,
+          status: noticeStatus,
+          publishDate: publishSchedule || undefined,
+          pdfUrl: storageFileUrl.trim() || null,
+        }),
       }).then(r => r.json());
 
       if (res.success) {
-        alert("Notice saved successfully!");
+        showBanner("success", "Notice saved successfully!");
         setModalType(null);
         setEditItem(null);
-        fetchData();
+        void fetchData();
       } else {
-        alert("Error saving notice: " + res.error);
+        showBanner("error", res.error || "Error saving notice.");
       }
     } catch (e: any) {
-      alert(e.message);
+      showBanner("error", e.message);
     }
   };
 
   // Homework save helper
   const saveHomework = async () => {
     try {
-      const payload = {
+      const payload: Record<string, unknown> = {
         className: targetClass,
         subject: targetSubject,
         title: titleText,
         instruction: descText,
-        deadline: deadlineDate
+        status: taskStatus,
+        fileUrl: storageFileUrl.trim() || null,
+        ...(deadlineDate ? { deadline: deadlineDate } : {}),
       };
-      const method = editItem ? "PUT" : "POST";
-      const res = await fetch("/api/homework", {
+      const url = editItem
+        ? `/api/firebase-auth/homework/${encodeURIComponent(editItem.id)}`
+        : "/api/firebase-auth/homework";
+      const method = editItem ? "PATCH" : "POST";
+      const res = await fetch(url, {
         method,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(editItem ? { ...payload, id: editItem.id } : payload)
+        credentials: "same-origin",
+        body: JSON.stringify(payload),
       }).then(r => r.json());
 
       if (res.success) {
-        alert("Homework saved!");
+        showBanner("success", "Homework saved!");
         setModalType(null);
         setEditItem(null);
-        fetchData();
+        void fetchData();
+      } else {
+        showBanner("error", res.error || "Failed to save homework.");
       }
     } catch (e: any) {
-      alert(e.message);
+      showBanner("error", e.message);
     }
   };
 
   // Assignment save helper
   const saveAssignment = async () => {
     try {
-      const payload = {
+      const payload: Record<string, unknown> = {
         className: targetClass,
         subject: targetSubject,
         title: titleText,
         instruction: descText,
-        deadline: deadlineDate
+        status: taskStatus,
+        fileUrl: storageFileUrl.trim() || null,
+        ...(deadlineDate ? { deadline: deadlineDate } : {}),
       };
-      const method = editItem ? "PUT" : "POST";
-      const res = await fetch("/api/assignments", {
+      const url = editItem
+        ? `/api/firebase-auth/assignments/${encodeURIComponent(editItem.id)}`
+        : "/api/firebase-auth/assignments";
+      const method = editItem ? "PATCH" : "POST";
+      const res = await fetch(url, {
         method,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(editItem ? { ...payload, id: editItem.id } : payload)
+        credentials: "same-origin",
+        body: JSON.stringify(payload),
       }).then(r => r.json());
 
       if (res.success) {
-        alert("Assignment saved!");
+        showBanner("success", "Assignment saved!");
         setModalType(null);
         setEditItem(null);
-        fetchData();
+        void fetchData();
+      } else {
+        showBanner("error", res.error || "Failed to save assignment.");
       }
     } catch (e: any) {
-      alert(e.message);
+      showBanner("error", e.message);
     }
   };
 
   // Study Material save helper
   const saveMaterial = async () => {
+    if (!storageFileUrl.trim()) {
+      showBanner(
+        "error",
+        "A valid HTTPS Firebase Storage PDF URL is required for study materials."
+      );
+      return;
+    }
     try {
-      const formData = new FormData();
-      if (editItem) formData.append("id", editItem.id);
-      formData.append("className", targetClass);
-      formData.append("subject", targetSubject);
-      formData.append("title", titleText);
-      formData.append("description", descText);
-      if (selectedFile) formData.append("fileUrl", selectedFile);
+      const url = editItem
+        ? `/api/firebase-auth/materials/${encodeURIComponent(editItem.id)}`
+        : "/api/firebase-auth/materials";
+      const method = editItem ? "PATCH" : "POST";
 
-      const res = await fetch("/api/materials", {
-        method: "POST",
-        body: formData
+      const res = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          className: targetClass,
+          subject: targetSubject,
+          title: titleText,
+          description: descText || null,
+          fileUrl: storageFileUrl.trim(),
+          fileName: selectedFile?.name || null,
+          status: taskStatus,
+        }),
       }).then(r => r.json());
 
       if (res.success) {
-        alert("Study material saved!");
+        showBanner("success", "Study material saved!");
         setModalType(null);
         setEditItem(null);
-        fetchData();
+        void fetchData();
       } else {
-        alert("Error saving study material: " + res.error);
+        showBanner("error", res.error || "Error saving study material.");
       }
     } catch (e: any) {
-      alert(e.message);
+      showBanner("error", e.message);
     }
   };
 
   // Video Tutorial save helper
   const saveVideo = async () => {
     try {
-      const formData = new FormData();
-      if (editItem) formData.append("id", editItem.id);
-      formData.append("className", targetClass);
-      formData.append("subject", targetSubject);
-      formData.append("title", titleText);
-      formData.append("description", descText);
-      formData.append("videoUrl", urlField);
-      if (selectedFile) formData.append("pdfUrl", selectedFile);
+      const url = editItem
+        ? `/api/firebase-auth/videos/${encodeURIComponent(editItem.id)}`
+        : "/api/firebase-auth/videos";
+      const method = editItem ? "PATCH" : "POST";
 
-      const res = await fetch("/api/videos", {
-        method: "POST",
-        body: formData
+      const res = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          className: targetClass,
+          subject: targetSubject,
+          title: titleText,
+          description: descText || null,
+          videoUrl: urlField,
+          pdfUrl: storageFileUrl.trim() || null,
+          status: taskStatus,
+        }),
       }).then(r => r.json());
 
       if (res.success) {
-        alert("Video tutorial saved!");
+        showBanner("success", "Video tutorial saved!");
         setModalType(null);
         setEditItem(null);
-        fetchData();
+        void fetchData();
+      } else {
+        showBanner("error", res.error || "Error saving video tutorial.");
       }
     } catch (e: any) {
-      alert(e.message);
+      showBanner("error", e.message);
     }
   };
 
   // Generic Delete handler
   const handleDelete = async (type: string, id: string) => {
+    if (type === "results") {
+      showBanner("error", "Only Admin can delete examination results.");
+      return;
+    }
     if (!confirm("Are you sure you want to delete this item?")) return;
 
     try {
-      const res = await fetch(`/api/${type}?id=${id}`, { method: "DELETE" }).then(r => r.json());
+      const res = await fetch(`/api/firebase-auth/${type}/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      }).then(r => r.json());
       if (res.success) {
-        alert("Deleted successfully!");
-        fetchData();
+        showBanner("success", "Deleted successfully!");
+        void fetchData();
       } else {
-        alert("Error: " + res.error);
+        showBanner("error", res.error || "Failed to delete item.");
       }
     } catch (e: any) {
-      alert(e.message);
+      showBanner("error", e.message);
     }
   };
 
@@ -757,29 +920,32 @@ export default function FacultyDashboard() {
     if (type === "videos") normType = "video";
 
     setEditItem(item);
-    setTargetClass(item.className || "V");
+    setTargetClass(item.className || assignedClasses[0] || "V");
     setTargetSubject(item.subject || "Bengali");
     setTitleText(item.title || "");
     setDescText(item.instruction || item.content || item.description || "");
     setDeadlineDate(item.deadline ? item.deadline.split("T")[0] : "");
-    setUrlField(item.videoUrl || "");
+    setTaskStatus(item.status === "DRAFT" ? "DRAFT" : "PUBLISHED");
+    setStorageFileUrl(item.fileUrl || item.pdfUrl || "");
+    setUrlField(item.videoUrl || (item.videoId ? `https://www.youtube.com/watch?v=${item.videoId}` : ""));
+    setSelectedFile(null);
     setModalType(normType);
 
     if (type === "notice") {
       setNoticeCategory(item.category || "General Notice");
-      setNoticeStatus(item.status || "Published");
+      setNoticeStatus(item.status === "PUBLISHED" ? "Published" : item.status === "DRAFT" ? "Draft" : item.status || "Published");
       setPublishSchedule(item.publishDate ? item.publishDate.split("T")[0] : "");
       
       // Load structured content based on notice type
       if (item.category === "Examination Notice") {
         try {
-          setExamTable(JSON.parse(item.content));
+          setExamTable(typeof item.content === "string" ? JSON.parse(item.content) : item.content || []);
         } catch (_) {
           setExamTable([{ subject: "", examDate: "", day: "", time: "", fullMarks: "", room: "" }]);
         }
       } else if (item.category === "Class Routine") {
         try {
-          setNoticeTimetable(JSON.parse(item.content));
+          setNoticeTimetable(typeof item.content === "string" ? JSON.parse(item.content) : item.content);
         } catch (_) {
           setNoticeTimetable({
             Monday: Array(8).fill(null).map(() => ({ subject: "", teacher: "" })),
@@ -799,17 +965,22 @@ export default function FacultyDashboard() {
       setRoutineType(item.type || "CLASS");
       setRoutineStatus(item.status || "PUBLISHED");
       try {
-        setGridSchedule(JSON.parse(item.schedule));
+        setGridSchedule(typeof item.schedule === "string" ? JSON.parse(item.schedule) : item.schedule);
       } catch (_) {}
     }
 
     if (type === "result") {
+      setSelectedStudentUid(item.studentUid || "");
+      setStudentUsernameInput(item.studentUsername || "");
       setStudentRoll(item.rollNumber || "");
       setStudentNameField(item.studentName || "");
+      setAcademicSession(item.academicSession || "");
       setExamType(item.examType || "First Unit Test");
       try {
-        setSubjectMarks(JSON.parse(item.subjectMarks || "{}"));
-      } catch (_) {}
+        setSubjectMarks(typeof item.subjectMarks === "string" ? JSON.parse(item.subjectMarks || "{}") : item.subjectMarks || {});
+      } catch (_) {
+        setSubjectMarks({});
+      }
     }
   };
 
@@ -819,9 +990,13 @@ export default function FacultyDashboard() {
     if (type === "videos") normType = "video";
 
     setEditItem(null);
+    setTargetClass(assignedClasses[0] || (normType === "routine" ? "V" : ""));
+    setTargetSubject(getSubjectsForClass(assignedClasses[0] || "V")[0] || "Bengali");
     setTitleText("");
     setDescText("");
     setDeadlineDate("");
+    setTaskStatus("PUBLISHED");
+    setStorageFileUrl("");
     setUrlField("");
     setSelectedFile(null);
     setModalType(normType);
@@ -857,8 +1032,11 @@ export default function FacultyDashboard() {
     }
 
     if (type === "result") {
+      setSelectedStudentUid("");
+      setStudentUsernameInput("");
       setStudentRoll("");
       setStudentNameField("");
+      setAcademicSession("");
       setExamType("First Unit Test");
       setSubjectMarks({});
     }
@@ -973,6 +1151,24 @@ export default function FacultyDashboard() {
 
         {/* WORKSPACE CONTENT AREA */}
         <main className="flex-1 p-6 md:p-8 overflow-y-auto">
+          {statusBanner && (
+            <div className={`mb-6 px-4 py-3 rounded-2xl border text-xs font-bold flex items-center justify-between gap-3 ${
+              statusBanner.type === "success"
+                ? "bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300"
+                : "bg-red-50 border-red-200 text-red-700 dark:bg-red-950/40 dark:border-red-800 dark:text-red-300"
+            }`}>
+              <span>{statusBanner.message}</span>
+              <button onClick={() => setStatusBanner(null)} className="opacity-70 hover:opacity-100 cursor-pointer"><X size={14} /></button>
+            </div>
+          )}
+
+          {assignedClasses.length === 0 && (
+            <div className="mb-6 px-4 py-3 rounded-2xl border bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300 text-xs font-bold flex items-center gap-2">
+              <AlertCircle size={15} />
+              <span>No classes are currently assigned to your faculty account. Contact Admin to assign classes before logging attendance, results, homework, or study materials.</span>
+            </div>
+          )}
+
           <AnimatePresence mode="wait">
             
             {/* TAB: DASHBOARD MODULE */}
@@ -1167,12 +1363,14 @@ export default function FacultyDashboard() {
 
                       <div className="flex flex-col gap-1">
                         <span className="text-slate-400 font-bold uppercase text-[9px] tracking-wider">Registered Mobile</span>
-                        <div className="p-3 bg-slate-50 dark:bg-slate-950 border dark:border-slate-850 rounded-xl font-bold">{teacherProfile?.phone || "N/A"}</div>
+                        <div className="p-3 bg-slate-50 dark:bg-slate-950 border dark:border-slate-850 rounded-xl font-bold">{teacherProfile?.mobile || teacherProfile?.phone || session?.user?.mobile || session?.user?.phone || "N/A"}</div>
                       </div>
 
                       <div className="flex flex-col gap-1">
-                        <span className="text-slate-400 font-bold uppercase text-[9px] tracking-wider">Official Registry ID</span>
-                        <div className="p-3 bg-slate-50 dark:bg-slate-950 border dark:border-slate-850 rounded-xl font-bold text-school-blue dark:text-school-gold-light">{teacherProfile?.id || "N/A"}</div>
+                        <span className="text-slate-400 font-bold uppercase text-[9px] tracking-wider">Official Employee ID & Classes</span>
+                        <div className="p-3 bg-slate-50 dark:bg-slate-950 border dark:border-slate-850 rounded-xl font-bold text-school-blue dark:text-school-gold-light">
+                          {teacherProfile?.employeeId || session?.user?.employeeId || "N/A"} • {assignedClasses.length > 0 ? `Classes: ${assignedClasses.join(", ")}` : "No classes assigned"}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1210,9 +1408,14 @@ export default function FacultyDashboard() {
                     <select 
                       value={attendanceClass} 
                       onChange={(e) => setAttendanceClass(e.target.value)} 
-                      className="bg-white dark:bg-slate-900 border dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-350 focus:outline-none"
+                      disabled={assignedClasses.length === 0}
+                      className="bg-white dark:bg-slate-900 border dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-350 focus:outline-none disabled:opacity-50"
                     >
-                      {["V", "VI", "VII", "VIII", "IX", "X"].map(c => <option key={c} value={c}>Class {c}</option>)}
+                      {assignedClasses.length > 0 ? (
+                        assignedClasses.map((c: string) => <option key={c} value={c}>Class {c}</option>)
+                      ) : (
+                        <option value="">No Assigned Classes</option>
+                      )}
                     </select>
                   </div>
 
@@ -1301,11 +1504,47 @@ export default function FacultyDashboard() {
                   </div>
                   <button 
                     onClick={() => triggerCreate("result")}
-                    className="bg-school-blue hover:bg-school-blue-deep text-white font-bold text-xs px-4 py-2 rounded-xl shadow-md cursor-pointer flex items-center gap-1.5"
+                    disabled={assignedClasses.length === 0}
+                    className="bg-school-blue hover:bg-school-blue-deep disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs px-4 py-2 rounded-xl shadow-md cursor-pointer flex items-center gap-1.5"
                   >
                     <Plus size={14} />
                     <span>Upload Student Marksheet</span>
                   </button>
+                </div>
+
+                {/* Assigned Classes & Student Roster Summary for Results */}
+                <div className={`p-5 border rounded-3xl flex flex-col gap-3 ${darkMode ? "bg-slate-900 border-slate-800" : "bg-white border-slate-100"}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                      Assigned Classes & Enrolled Student Roster ({students.length})
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {assignedClasses.length > 0 ? (
+                        assignedClasses.map((cls: string) => (
+                          <span key={cls} className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-school-blue/10 text-school-blue">
+                            Class {cls}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-[10px] font-bold text-amber-600">No classes assigned</span>
+                      )}
+                    </div>
+                  </div>
+                  {students.length > 0 ? (
+                    <div className="flex flex-wrap gap-2">
+                      {students.map((stu) => (
+                        <span key={stu.studentUid} className="text-[11px] font-semibold px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border dark:border-slate-850">
+                          Class {stu.className} • Roll {stu.rollNumber || "N/A"} — {stu.studentName}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-400">
+                      {assignedClasses.length > 0
+                        ? "No approved active students found in your assigned classes."
+                        : "Admin must assign classes to your account before you can enter student results."}
+                    </p>
+                  )}
                 </div>
 
                 {/* Display reports list */}
@@ -1314,20 +1553,30 @@ export default function FacultyDashboard() {
                     <div key={r.id} className={`p-5 border rounded-3xl shadow-sm flex flex-col gap-3 relative ${darkMode ? "bg-slate-900 border-slate-800" : "bg-white border-slate-100"}`}>
                       <div className="flex justify-between items-start">
                         <div>
-                          <span className="text-[9px] bg-school-blue/10 text-school-blue font-extrabold px-2.5 py-0.5 rounded border border-school-blue/20 uppercase tracking-widest">{r.examType}</span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[9px] bg-school-blue/10 text-school-blue font-extrabold px-2.5 py-0.5 rounded border border-school-blue/20 uppercase tracking-widest">{r.examType}</span>
+                            {r.academicSession && (
+                              <span className="text-[9px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold px-2 py-0.5 rounded uppercase">{r.academicSession}</span>
+                            )}
+                          </div>
                           <h3 className="font-black text-sm uppercase mt-2">{r.studentName}</h3>
                           <span className="text-[10px] text-slate-400 font-bold uppercase">Roll: {r.rollNumber} • Class: {r.className}</span>
                         </div>
                         <div className="flex gap-2">
                           <button onClick={() => triggerEdit("result", r)} className="p-2 border rounded-lg text-slate-500 hover:bg-slate-50 cursor-pointer"><Edit3 size={13} /></button>
-                          <button onClick={() => handleDelete("results", r.id)} className="p-2 border rounded-lg text-red-500 hover:bg-red-50 cursor-pointer"><Trash2 size={13} /></button>
                         </div>
                       </div>
                       <div className="flex justify-between items-end border-t pt-3 mt-1">
-                        <div className="text-[10px] font-bold uppercase text-slate-400">Marks summary</div>
+                        <div className="text-[10px] font-bold uppercase text-slate-400">
+                          {r.grade ? `Grade: ${r.grade}` : "Grade: Admin Pending"}
+                        </div>
                         <div className="text-right">
-                          <span className="text-xs font-black block text-slate-900 dark:text-slate-100">{r.totalMarks} Marks</span>
-                          <span className="text-[9px] font-extrabold text-school-gold uppercase tracking-wider">{r.percentage.toFixed(1)}% ({r.status})</span>
+                          <span className="text-xs font-black block text-slate-900 dark:text-slate-100">
+                            {r.totalMarks}{r.maxMarks ? ` / ${r.maxMarks}` : ""} Marks
+                          </span>
+                          <span className="text-[9px] font-extrabold text-school-gold uppercase tracking-wider">
+                            {typeof r.percentage === "number" ? r.percentage.toFixed(1) : 0}% ({r.status || "Pending Admin"})
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -1422,7 +1671,7 @@ export default function FacultyDashboard() {
                           <div className="flex gap-1.5 items-center">
                             <span className="text-[9px] bg-amber-50 text-amber-800 font-extrabold px-2.5 py-0.5 rounded border border-amber-200 uppercase tracking-widest">{nt.category}</span>
                             <span className={`text-[9px] font-extrabold px-2 py-0.5 rounded uppercase tracking-wider ${
-                              nt.status === "Published" ? "bg-emerald-50 text-emerald-800" : "bg-slate-100 text-slate-500"
+                              nt.status === "Published" || nt.status === "PUBLISHED" ? "bg-emerald-50 text-emerald-800" : "bg-slate-100 text-slate-500"
                             }`}>{nt.status}</span>
                           </div>
                           <h3 className="font-black text-sm uppercase mt-2.5">{nt.title}</h3>
@@ -1475,12 +1724,50 @@ export default function FacultyDashboard() {
                   </div>
                   <button 
                     onClick={() => triggerCreate(activeTab)}
-                    className="bg-school-blue hover:bg-school-blue-deep text-white font-bold text-xs px-4 py-2 rounded-xl shadow-md cursor-pointer flex items-center gap-1.5"
+                    disabled={assignedClasses.length === 0}
+                    className="bg-school-blue hover:bg-school-blue-deep disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs px-4 py-2 rounded-xl shadow-md cursor-pointer flex items-center gap-1.5"
                   >
                     <Plus size={14} />
                     <span>Upload New</span>
                   </button>
                 </div>
+
+                {/* Assigned Classes & Student Roster Summary for Homework & Study Materials */}
+                {["homework", "materials", "assignments", "videos"].includes(activeTab) && (
+                  <div className={`p-5 border rounded-3xl flex flex-col gap-3 ${darkMode ? "bg-slate-900 border-slate-800" : "bg-white border-slate-100"}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                        Assigned Classes & Student Roster ({students.length})
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {assignedClasses.length > 0 ? (
+                          assignedClasses.map((cls: string) => (
+                            <span key={cls} className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-school-blue/10 text-school-blue">
+                              Class {cls}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-[10px] font-bold text-amber-600">No classes assigned</span>
+                        )}
+                      </div>
+                    </div>
+                    {students.length > 0 ? (
+                      <div className="flex flex-wrap gap-2">
+                        {students.map((stu) => (
+                          <span key={stu.studentUid} className="text-[11px] font-semibold px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border dark:border-slate-850">
+                            Class {stu.className} • Roll {stu.rollNumber || "N/A"} — {stu.studentName}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-400">
+                        {assignedClasses.length > 0
+                          ? "No approved active students found in your assigned classes."
+                          : "Admin must assign classes to your account before you can manage class resources."}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {/* Display listing grid */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -1489,7 +1776,14 @@ export default function FacultyDashboard() {
                       <div>
                         <div className="flex justify-between items-start">
                           <div>
-                            <span className="text-[9px] bg-school-blue/10 text-school-blue font-extrabold px-2.5 py-0.5 rounded border border-school-blue/20 uppercase tracking-widest">{item.subject}</span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[9px] bg-school-blue/10 text-school-blue font-extrabold px-2.5 py-0.5 rounded border border-school-blue/20 uppercase tracking-widest">{item.subject}</span>
+                              {item.status && (
+                                <span className={`text-[9px] font-extrabold px-2 py-0.5 rounded uppercase tracking-wider ${
+                                  item.status === "PUBLISHED" ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"
+                                }`}>{item.status}</span>
+                              )}
+                            </div>
                             <h3 className="font-black text-sm uppercase mt-2.5">{item.title}</h3>
                             <span className="text-[10px] text-slate-400 font-bold uppercase">Class {item.className}</span>
                           </div>
@@ -1503,7 +1797,16 @@ export default function FacultyDashboard() {
                       </div>
                       <div className="border-t pt-3 mt-1 flex justify-between items-center text-[10px] text-slate-450 font-bold uppercase">
                         {item.deadline && <span>Deadline: {new Date(item.deadline).toLocaleDateString()}</span>}
-                        {item.videoUrl && <span className="truncate max-w-[200px] text-school-blue font-semibold">{item.videoUrl}</span>}
+                        {(item.embedUrl || item.videoUrl || item.videoId) && (
+                          <a
+                            href={item.embedUrl || (item.videoId ? `https://www.youtube.com/watch?v=${item.videoId}` : item.videoUrl)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="truncate max-w-[220px] text-school-blue font-semibold hover:underline"
+                          >
+                            Watch Tutorial ({item.videoId || item.videoUrl})
+                          </a>
+                        )}
                         {item.fileUrl && (
                           <a 
                             href={item.fileUrl} 
@@ -1693,9 +1996,33 @@ export default function FacultyDashboard() {
                     <select 
                       value={targetClass} 
                       onChange={(e) => setTargetClass(e.target.value)} 
+                      disabled={modalType !== "routine" && assignedClasses.length === 0}
+                      className="p-3 bg-slate-50 dark:bg-slate-955 border dark:border-slate-850 rounded-xl focus:outline-none disabled:opacity-50"
+                    >
+                      {modalType === "routine" ? (
+                        (assignedClasses.length > 0 ? assignedClasses : ["V", "VI", "VII", "VIII", "IX", "X"]).map((c: string) => (
+                          <option key={c} value={c}>Class {c}</option>
+                        ))
+                      ) : assignedClasses.length > 0 ? (
+                        assignedClasses.map((c: string) => <option key={c} value={c}>Class {c}</option>)
+                      ) : (
+                        <option value="">No Assigned Classes</option>
+                      )}
+                    </select>
+                  </div>
+                )}
+
+                {/* Publication Status for Academic Modules */}
+                {["homework", "assignment", "video", "materials"].includes(modalType) && (
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] uppercase text-slate-400">Publication Status</label>
+                    <select
+                      value={taskStatus}
+                      onChange={(e) => setTaskStatus(e.target.value as "PUBLISHED" | "DRAFT")}
                       className="p-3 bg-slate-50 dark:bg-slate-955 border dark:border-slate-850 rounded-xl focus:outline-none"
                     >
-                      {["V", "VI", "VII", "VIII", "IX", "X"].map(c => <option key={c} value={c}>Class {c}</option>)}
+                      <option value="PUBLISHED">Published (Visible to Students)</option>
+                      <option value="DRAFT">Draft (Faculty Only)</option>
                     </select>
                   </div>
                 )}
@@ -2088,16 +2415,18 @@ export default function FacultyDashboard() {
                   </div>
                 )}
 
-                {/* Attachment file uploading (Routines, Video, Notice, and Study Materials PDF upload support) */}
-                {["notice", "routine", "video", "materials"].includes(modalType) && (
-                  <div className="flex flex-col gap-1">
-                    <label className="text-[10px] uppercase text-slate-400">Attach Document (PDF only)</label>
-                    <input 
-                      type="file" 
-                      accept=".pdf" 
-                      onChange={(e) => e.target.files?.[0] && setSelectedFile(e.target.files[0])} 
-                      className="p-3 bg-slate-50 dark:bg-slate-955 border dark:border-slate-850 rounded-xl focus:outline-none" 
+                {/* Firebase Storage URL Attachment (Routines, Notice, Study Materials, Homework, Assignments) */}
+                {["notice", "routine", "materials", "homework", "assignment"].includes(modalType) && (
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[10px] uppercase text-slate-400">Firebase Storage PDF / File URL (Optional{modalType === "materials" ? " / Required unless adding below" : ""})</label>
+                    <input
+                      type="url"
+                      value={storageFileUrl}
+                      onChange={(e) => setStorageFileUrl(e.target.value)}
+                      placeholder="https://firebasestorage.googleapis.com/v0/b/kaluhahignschool.firebasestorage.app/o/..."
+                      className="p-3 bg-slate-50 dark:bg-slate-955 border dark:border-slate-850 rounded-xl focus:outline-none font-mono text-[11px]"
                     />
+                    <span className="text-[10px] text-amber-600 dark:text-amber-400">Direct browser-to-Firebase Storage file upload is not yet enabled; paste an uploaded Firebase Storage URL if attaching a PDF.</span>
                   </div>
                 )}
 
@@ -2112,6 +2441,32 @@ export default function FacultyDashboard() {
                         onChange={handleExcelImport}
                         className="text-xs bg-white dark:bg-slate-900 p-2 border rounded-xl" 
                       />
+                    </div>
+
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[10px] uppercase text-slate-400">Select Student from Class {targetClass} Roster</label>
+                      <select
+                        value={selectedStudentUid}
+                        onChange={(e) => {
+                          const uid = e.target.value;
+                          setSelectedStudentUid(uid);
+                          const matched = students.find((st) => st.studentUid === uid);
+                          if (matched) {
+                            setStudentNameField(matched.studentName || "");
+                            setStudentRoll(matched.rollNumber || "");
+                          }
+                        }}
+                        className="p-3 bg-slate-50 dark:bg-slate-955 border dark:border-slate-850 rounded-xl focus:outline-none"
+                      >
+                        <option value="">-- Choose student (or enter roll & name below) --</option>
+                        {students
+                          .filter((st) => !targetClass || st.className === targetClass)
+                          .map((st) => (
+                            <option key={st.studentUid} value={st.studentUid}>
+                              Roll {st.rollNumber || "N/A"} — {st.studentName} ({st.className})
+                            </option>
+                          ))}
+                      </select>
                     </div>
 
                     <div className="grid grid-cols-2 gap-3">
@@ -2137,15 +2492,29 @@ export default function FacultyDashboard() {
                       </div>
                     </div>
 
-                    <div className="flex flex-col gap-1">
-                      <label className="text-[10px] uppercase text-slate-400">Term Exam Type</label>
-                      <select 
-                        value={examType} 
-                        onChange={(e) => setExamType(e.target.value)} 
-                        className="p-3 bg-slate-50 dark:bg-slate-955 border dark:border-slate-850 rounded-xl focus:outline-none"
-                      >
-                        {["First Unit Test", "Second Unit Test", "Third Unit Test", "Mock Board Exam", "Annual Examination"].map(et => <option key={et} value={et}>{et}</option>)}
-                      </select>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[10px] uppercase text-slate-400">Academic Session (Required)</label>
+                        <input
+                          type="text"
+                          value={academicSession}
+                          onChange={(e) => setAcademicSession(e.target.value)}
+                          disabled={Boolean(editItem)}
+                          placeholder="e.g. 2026-2027 or 2026"
+                          className="p-3 bg-slate-50 dark:bg-slate-955 border dark:border-slate-850 rounded-xl focus:outline-none disabled:opacity-60"
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[10px] uppercase text-slate-400">Term Exam Type</label>
+                        <select 
+                          value={examType} 
+                          onChange={(e) => setExamType(e.target.value)} 
+                          disabled={Boolean(editItem)}
+                          className="p-3 bg-slate-50 dark:bg-slate-955 border dark:border-slate-850 rounded-xl focus:outline-none disabled:opacity-60"
+                        >
+                          {["First Unit Test", "Second Unit Test", "Third Unit Test", "Mock Board Exam", "Annual Examination"].map(et => <option key={et} value={et}>{et}</option>)}
+                        </select>
+                      </div>
                     </div>
 
                     <div className="p-4 bg-slate-50 dark:bg-slate-955 border dark:border-slate-850 rounded-2xl flex flex-col gap-3">

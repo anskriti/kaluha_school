@@ -8,7 +8,7 @@ import {
   LayoutDashboard, User, CheckSquare, BookOpen, FileText, FolderOpen,
   Video, Award, Calendar, Bell, Download, Clipboard, AlertOctagon,
   MessageSquare, Book, FileSymlink, HelpCircle, LogOut, Sun, Moon,
-  Printer, Play, Info, Check, RefreshCw
+  Printer, Play, Info, Check, RefreshCw, X
 } from "lucide-react";
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid } from "recharts";
 
@@ -45,6 +45,7 @@ export default function StudentDashboard() {
 
   // Video Lesson streaming player state
   const [activeVideo, setActiveVideo] = useState<any | null>(null);
+  const [statusBanner, setStatusBanner] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   useEffect(() => {
     if (status === "unauthenticated") {
@@ -63,52 +64,80 @@ export default function StudentDashboard() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const studentId = session?.user?.username || "";
-      const classVal = session?.user?.className || "V";
+      const classVal = session?.user?.className || "";
+      const classQuery = classVal ? `?className=${encodeURIComponent(classVal)}` : "";
 
-      const [
-        resHomework, resAssign, resMaterial, resVideo, resResult, 
-        resRoutine, resNotice, resApp, resAtt
-      ] = await Promise.all([
-        fetch(`/api/homework?className=${classVal}`).then(r => r.json()),
-        fetch(`/api/assignments?className=${classVal}`).then(r => r.json()),
-        fetch(`/api/materials?className=${classVal}`).then(r => r.json()),
-        fetch(`/api/videos?className=${classVal}`).then(r => r.json()),
-        fetch(`/api/results`).then(r => r.json()),
-        fetch(`/api/routines?className=${classVal}`).then(r => r.json()),
-        fetch(`/api/notices`).then(r => r.json()),
-        fetch(`/api/applications`).then(r => r.json()),
-        fetch(`/api/attendance?studentId=${studentId}`).then(r => r.json())
+      const fetchJson = async (url: string) => {
+        const res = await fetch(url, { credentials: "same-origin" });
+        return res.json();
+      };
+
+      const settled = await Promise.allSettled([
+        fetchJson(`/api/firebase-auth/homework${classQuery}`),
+        fetchJson(`/api/firebase-auth/assignments${classQuery}`),
+        fetchJson(`/api/firebase-auth/materials${classQuery}`),
+        fetchJson(`/api/firebase-auth/videos${classQuery}`),
+        fetchJson(`/api/firebase-auth/results`),
+        fetchJson(`/api/firebase-auth/routines${classQuery}`),
+        fetchJson(`/api/firebase-auth/notices`),
+        fetchJson(`/api/applications`),
+        fetchJson(`/api/firebase-auth/attendance`),
       ]);
 
+      const unwrap = (idx: number) =>
+        settled[idx].status === "fulfilled" ? settled[idx].value : { success: false };
+
+      const resHomework = unwrap(0);
+      const resAssign = unwrap(1);
+      const resMaterial = unwrap(2);
+      const resVideo = unwrap(3);
+      const resResult = unwrap(4);
+      const resRoutine = unwrap(5);
+      const resNotice = unwrap(6);
+      const resApp = unwrap(7);
+      const resAtt = unwrap(8);
+
+      const failedModules: string[] = [];
       if (resHomework.success) setHomeworks(resHomework.data || []);
+      else failedModules.push("Homework");
+
       if (resAssign.success) setAssignments(resAssign.data || []);
-      if (resMaterial.success) {
-        const pbUrl = process.env.NEXT_PUBLIC_POCKETBASE_URL || "http://127.0.0.1:8090";
-        const formatted = (resMaterial.data || []).map((r: any) => ({
-          ...r,
-          fileUrl: r.fileUrl ? `${pbUrl}/api/files/study_materials/${r.id}/${r.fileUrl}` : ""
-        }));
-        setMaterials(formatted);
-      }
+      else failedModules.push("Assignments");
+
+      if (resMaterial.success) setMaterials(resMaterial.data || []);
+      else failedModules.push("Materials");
+
       if (resVideo.success) setVideos(resVideo.data || []);
-      
-      // Filter results to only this student's published results
-      if (resResult.success) {
-        const studentRoll = session?.user?.rollNumber || "";
-        const studentResults = (resResult.data || []).filter(
-          (r: any) => r.rollNumber === studentRoll && r.className === classVal
-        );
-        setResults(studentResults);
-      }
+      else failedModules.push("Videos");
+
+      if (resResult.success) setResults(resResult.data || []);
+      else failedModules.push("Results");
 
       if (resRoutine.success) setRoutines(resRoutine.data || []);
-      if (resNotice.success) setNotices((resNotice.data || []).filter((n: any) => n.status === "Published"));
+      else failedModules.push("Routines");
+
+      if (resNotice.success) {
+        setNotices(
+          (resNotice.data || []).filter(
+            (n: any) => !n.status || n.status === "Published" || n.status === "PUBLISHED"
+          )
+        );
+      } else {
+        failedModules.push("Notices");
+      }
+
       if (resApp.success) setApplications(resApp.data || []);
       if (resAtt.success) setAttendance(resAtt.data || []);
+      else failedModules.push("Attendance");
 
-    } catch (e) {
-      console.error("Failed to load dashboard data:", e);
+      if (failedModules.length > 0) {
+        setStatusBanner({
+          type: "error",
+          message: `Some modules could not be loaded: ${failedModules.join(", ")}.`,
+        });
+      }
+    } catch (e: any) {
+      setStatusBanner({ type: "error", message: e?.message || "Failed to load dashboard data." });
     } finally {
       setLoading(false);
     }
@@ -159,8 +188,8 @@ export default function StudentDashboard() {
     try {
       const payload = type === "FEEDBACK"
         ? {
-            name: session?.user?.name || "Student",
-            email: session?.user?.email || "student@kaluha.com",
+            name: session?.user?.name || session?.user?.username || "Student",
+            ...(session?.user?.email ? { email: session.user.email } : {}),
             role: "STUDENT",
             content: text,
             rating: 5
@@ -177,13 +206,13 @@ export default function StudentDashboard() {
       }).then(r => r.json());
 
       if (res.success) {
-        alert(`${type === "FEEDBACK" ? "Feedback" : "Complaint"} filed successfully!`);
+        setStatusBanner({ type: "success", message: `${type === "FEEDBACK" ? "Feedback" : "Complaint"} filed successfully!` });
         setText("");
       } else {
-        alert("Error: " + res.error);
+        setStatusBanner({ type: "error", message: res.error || "Failed to submit." });
       }
     } catch (e: any) {
-      alert("Error: " + e.message);
+      setStatusBanner({ type: "error", message: e.message || "Failed to submit." });
     }
   };
 
@@ -199,16 +228,18 @@ export default function StudentDashboard() {
   const lateDays = attendance.filter(a => a.status === "LATE").length;
   const attendanceRate = totalDays > 0 ? (presentDays / totalDays) * 100 : 0;
 
-  // Chart data formatting (group by month)
-  const chartData = [
-    { name: "Jan", present: 20 },
-    { name: "Feb", present: 18 },
-    { name: "Mar", present: 22 },
-    { name: "Apr", present: 19 },
-    { name: "May", present: 24 },
-    { name: "Jun", present: 21 },
-    { name: "Jul", present: presentDays || 20 }
-  ];
+  // Compute monthly attendance series strictly from real logged attendance records
+  const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const monthlyCounts = attendance.reduce<Record<string, number>>((acc, rec) => {
+    if (rec.status === "PRESENT") {
+      const dateStr = rec.dateKey || rec.date || "";
+      const parsed = dateStr ? new Date(dateStr) : null;
+      const label = parsed && !Number.isNaN(parsed.getTime()) ? monthNames[parsed.getMonth()] : "Log";
+      acc[label] = (acc[label] || 0) + 1;
+    }
+    return acc;
+  }, {});
+  const chartData = Object.entries(monthlyCounts).map(([name, present]) => ({ name, present }));
 
   if (status === "loading") {
     return (
@@ -322,6 +353,16 @@ export default function StudentDashboard() {
 
         {/* CONTENT AREA */}
         <main className="flex-1 p-6 md:p-8 overflow-y-auto" id="printable-area-container">
+          {statusBanner && (
+            <div className={`mb-6 px-4 py-3 rounded-2xl border text-xs font-bold flex items-center justify-between gap-3 ${
+              statusBanner.type === "success"
+                ? "bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300"
+                : "bg-red-50 border-red-200 text-red-700 dark:bg-red-950/40 dark:border-red-800 dark:text-red-300"
+            }`}>
+              <span>{statusBanner.message}</span>
+              <button onClick={() => setStatusBanner(null)} className="opacity-70 hover:opacity-100 cursor-pointer"><X size={14} /></button>
+            </div>
+          )}
           <AnimatePresence mode="wait">
             
             {/* TAB: DASHBOARD */}
@@ -475,23 +516,29 @@ export default function StudentDashboard() {
                 {/* Chart */}
                 <div className={`p-6 border rounded-3xl ${darkMode ? "bg-slate-900 border-slate-800" : "bg-white border-slate-100"}`}>
                   <h3 className="font-extrabold text-sm uppercase tracking-wider mb-5">Attendance Trend Chart</h3>
-                  <div className="w-full h-64 text-xs font-semibold">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <AreaChart data={chartData}>
-                        <defs>
-                          <linearGradient id="colorPresent" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#134074" stopOpacity={0.4}/>
-                            <stop offset="95%" stopColor="#134074" stopOpacity={0}/>
-                          </linearGradient>
-                        </defs>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={darkMode ? "#334155" : "#e2e8f0"} />
-                        <XAxis dataKey="name" stroke="#94a3b8" />
-                        <YAxis stroke="#94a3b8" />
-                        <Tooltip />
-                        <Area type="monotone" dataKey="present" stroke="#134074" strokeWidth={2} fillOpacity={1} fill="url(#colorPresent)" />
-                      </AreaChart>
-                    </ResponsiveContainer>
-                  </div>
+                  {chartData.length === 0 ? (
+                    <div className="w-full h-40 flex items-center justify-center text-xs font-medium text-slate-400 border border-dashed rounded-2xl">
+                      No attendance records logged yet to generate monthly statistics.
+                    </div>
+                  ) : (
+                    <div className="w-full h-64 text-xs font-semibold">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <AreaChart data={chartData}>
+                          <defs>
+                            <linearGradient id="colorPresent" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="5%" stopColor="#134074" stopOpacity={0.4}/>
+                              <stop offset="95%" stopColor="#134074" stopOpacity={0}/>
+                            </linearGradient>
+                          </defs>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={darkMode ? "#334155" : "#e2e8f0"} />
+                          <XAxis dataKey="name" stroke="#94a3b8" />
+                          <YAxis stroke="#94a3b8" />
+                          <Tooltip />
+                          <Area type="monotone" dataKey="present" stroke="#134074" strokeWidth={2} fillOpacity={1} fill="url(#colorPresent)" />
+                        </AreaChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
                 </div>
               </motion.div>
             )}
@@ -593,7 +640,7 @@ export default function StudentDashboard() {
                       <div className={`p-5 border rounded-3xl shadow-lg flex flex-col gap-4 ${darkMode ? "bg-slate-900 border-slate-800" : "bg-white border-slate-100"}`}>
                         <div className="w-full aspect-video rounded-2xl overflow-hidden bg-black">
                           <iframe 
-                            src={`https://www.youtube.com/embed/${activeVideo.videoUrl}`}
+                            src={activeVideo.embedUrl || `https://www.youtube.com/embed/${activeVideo.videoId || activeVideo.videoUrl}`}
                             width="100%"
                             height="100%"
                             allowFullScreen
@@ -650,7 +697,14 @@ export default function StudentDashboard() {
                 </div>
 
                 {results.map((res) => {
-                  const marksObj = JSON.parse(res.subjectMarks || "{}");
+                  let marksObj: Record<string, number> = {};
+                  if (typeof res.subjectMarks === "string") {
+                    try { marksObj = JSON.parse(res.subjectMarks || "{}"); } catch (_) { marksObj = {}; }
+                  } else if (res.subjectMarks && typeof res.subjectMarks === "object") {
+                    marksObj = res.subjectMarks;
+                  }
+                  const statusLabel = res.status || "Pending";
+                  const isPass = statusLabel === "PASS" || statusLabel === "PASSED";
                   return (
                     <div 
                       key={res.id} 
@@ -678,7 +732,7 @@ export default function StudentDashboard() {
                         <div>Name: <span className="font-extrabold text-slate-950">{res.studentName}</span></div>
                         <div>Roll Number: <span className="font-extrabold text-slate-950">{res.rollNumber}</span></div>
                         <div>Class Level: <span className="font-extrabold text-slate-950">Class {res.className}</span></div>
-                        <div>Term: <span className="font-black text-school-blue uppercase">{res.examType}</span></div>
+                        <div>Term: <span className="font-black text-school-blue uppercase">{res.examType} {res.academicSession ? `(${res.academicSession})` : ""}</span></div>
                       </div>
 
                       {/* Marks Grid */}
@@ -695,7 +749,7 @@ export default function StudentDashboard() {
                             {Object.entries(marksObj).map(([subject, score]: any) => (
                               <tr key={subject}>
                                 <td className="px-5 py-2.5 font-bold">{subject}</td>
-                                <td className="px-5 py-2.5 text-slate-400">100</td>
+                                <td className="px-5 py-2.5 text-slate-400">{res.subjectMaxMarks?.[subject] ?? 100}</td>
                                 <td className="px-5 py-2.5 text-right font-extrabold text-slate-950">{score}</td>
                               </tr>
                             ))}
@@ -706,9 +760,12 @@ export default function StudentDashboard() {
                       {/* Aggregate status footer */}
                       <div className="flex justify-between items-end border-t pt-4">
                         <div className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
-                          <div>Aggregate Total: <span className="font-black text-slate-950">{res.totalMarks} Marks</span></div>
-                          <div>Final Percentage: <span className="font-black text-school-blue text-sm">{res.percentage.toFixed(1)}%</span></div>
-                          <div>Result Status: <span className={`font-black text-[9px] px-2 py-0.5 rounded ${res.status === "PASSED" ? "bg-emerald-50 text-emerald-800" : "bg-red-50 text-red-800"}`}>{res.status}</span></div>
+                          <div>Aggregate Total: <span className="font-black text-slate-950">{res.totalMarks}{res.maxMarks ? ` / ${res.maxMarks}` : ""} Marks</span></div>
+                          <div>Final Percentage: <span className="font-black text-school-blue text-sm">{typeof res.percentage === "number" ? res.percentage.toFixed(1) : 0}%</span></div>
+                          <div className="flex items-center gap-2">
+                            <span>Result Status: <span className={`font-black text-[9px] px-2 py-0.5 rounded ${isPass ? "bg-emerald-50 text-emerald-800" : statusLabel === "Pending" ? "bg-amber-50 text-amber-700" : "bg-red-50 text-red-800"}`}>{statusLabel}</span></span>
+                            {res.grade && <span className="text-[10px] font-black text-slate-700">Grade: {res.grade}</span>}
+                          </div>
                         </div>
 
                         <div className="text-right flex flex-col items-center gap-1 text-[10px]">

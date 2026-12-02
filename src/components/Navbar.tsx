@@ -22,12 +22,18 @@ export default function Navbar() {
   const navRef = useRef<HTMLDivElement>(null);
   const notificationRef = useRef<HTMLDivElement>(null);
 
-  // Mock Notifications
-  const mockNotifications = [
-    { id: 1, title: "Admission Notice 2026-27", desc: "Online applications for V-X are now open.", time: "2 hours ago" },
-    { id: 2, title: "Class X Mock Board Exam", desc: "Mock exam routine has been published.", time: "1 day ago" },
-    { id: 3, title: "National NMMS Scholarship", desc: "Form verification deadline extended.", time: "2 days ago" }
-  ];
+  const [latestNotices, setLatestNotices] = useState<any[]>([]);
+
+  useEffect(() => {
+    fetch("/api/firebase-auth/notices?limit=4")
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success && Array.isArray(data.data)) {
+          setLatestNotices(data.data.slice(0, 4));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -287,13 +293,24 @@ export default function Navbar() {
                     <div className="absolute right-0 top-full mt-2 w-72 bg-white border rounded-2xl shadow-xl z-55 p-3 flex flex-col gap-2 text-slate-800">
                       <h4 className="font-extrabold text-[10px] uppercase text-slate-400 border-b pb-1">Notice Bulletin</h4>
                       <div className="flex flex-col gap-2.5 max-h-60 overflow-y-auto">
-                        {mockNotifications.map(n => (
-                          <div key={n.id} className="text-xs text-left">
-                            <span className="font-bold block text-slate-800">{n.title}</span>
-                            <p className="text-slate-450 text-[10px] mt-0.5 leading-tight">{n.desc}</p>
-                            <span className="text-[9px] text-slate-350 mt-1 block">{n.time}</span>
-                          </div>
-                        ))}
+                        {latestNotices.length > 0 ? (
+                          latestNotices.map((n) => (
+                            <Link
+                              key={n.id}
+                              href="/notices"
+                              onClick={() => setShowNotifications(false)}
+                              className="text-xs text-left hover:bg-slate-50 p-1.5 rounded-lg transition block"
+                            >
+                              <span className="font-bold block text-slate-800">{n.title}</span>
+                              <p className="text-slate-450 text-[10px] mt-0.5 leading-tight line-clamp-2">{n.category || "Notice"}</p>
+                              <span className="text-[9px] text-slate-350 mt-1 block">
+                                {n.publishDate ? new Date(n.publishDate).toLocaleDateString() : "Bulletin"}
+                              </span>
+                            </Link>
+                          ))
+                        ) : (
+                          <div className="text-xs text-slate-400 py-3 text-center">No recent notices published.</div>
+                        )}
                       </div>
                     </div>
                   )}

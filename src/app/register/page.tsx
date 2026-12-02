@@ -1,13 +1,14 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as zod from "zod";
 import { motion, AnimatePresence } from "framer-motion";
 import { User, Mail, Phone, Lock, ArrowRight, ShieldCheck, CheckCircle, AlertCircle } from "lucide-react";
+
+const VALID_CLASS_CODES = ["V", "VI", "VII", "VIII", "IX", "X"] as const;
 
 // Schema for registration validation
 const registerSchema = zod.object({
@@ -22,6 +23,7 @@ const registerSchema = zod.object({
   password: zod.string().min(8, "Password must be at least 8 characters"),
   confirmPassword: zod.string().min(8, "Confirm password must be at least 8 characters"),
   role: zod.enum(["STUDENT", "FACULTY"]),
+  otpChannel: zod.enum(["EMAIL", "MOBILE"]),
   selectedTeacherId: zod.string().optional().or(zod.literal("")),
   employeeId: zod.string().optional().or(zod.literal(""))
 }).refine((data) => data.password === data.confirmPassword, {
@@ -36,7 +38,7 @@ const registerSchema = zod.object({
         path: ["fatherName"]
       });
     }
-    if (!data.className || !["Class V", "Class VI", "Class VII", "Class VIII", "Class IX", "Class X"].includes(data.className)) {
+    if (!data.className || !VALID_CLASS_CODES.includes(data.className as (typeof VALID_CLASS_CODES)[number])) {
       ctx.addIssue({
         code: zod.ZodIssueCode.custom,
         message: "Please select a valid class (Class V to X)",
@@ -63,45 +65,72 @@ const registerSchema = zod.object({
 
 type RegisterForm = zod.infer<typeof registerSchema>;
 
+interface TeacherOption {
+  id: string;
+  employeeId?: string;
+  name: string;
+  designation: string;
+}
+
 export default function RegisterPage() {
-  const router = useRouter();
   const [step, setStep] = useState(1); // 1: Details, 2: OTP, 3: Success
   const [loading, setLoading] = useState(false);
+  const [resending, setResending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [registeredUsername, setRegisteredUsername] = useState("");
-  const [receivedOtp, setReceivedOtp] = useState("");
+  const [registeredEmail, setRegisteredEmail] = useState("");
+  const [registeredMobile, setRegisteredMobile] = useState("");
+  const [registeredChannel, setRegisteredChannel] = useState<"EMAIL" | "MOBILE">("EMAIL");
+  const [channelAvailability, setChannelAvailability] = useState<{ EMAIL: boolean; MOBILE: boolean } | null>(null);
   const [enteredOtp, setEnteredOtp] = useState("");
-  const [officialTeachers, setOfficialTeachers] = useState<any[]>([]);
+  const [officialTeachers, setOfficialTeachers] = useState<TeacherOption[]>([]);
 
   const { register, handleSubmit, watch, setValue, formState: { errors } } = useForm<RegisterForm>({
     resolver: zodResolver(registerSchema),
-    defaultValues: { role: "STUDENT" }
+    defaultValues: { role: "STUDENT", otpChannel: "EMAIL", className: "" }
   });
 
   const role = watch("role", "STUDENT");
+  const otpChannel = watch("otpChannel", "EMAIL");
   const selectedTeacherId = watch("selectedTeacherId");
 
-  // Fetch official teachers list for selection dropdown
+  // Fetch official active teachers & live OTP channel availability
   const [loadingTeachers, setLoadingTeachers] = useState(false);
   useEffect(() => {
     setLoadingTeachers(true);
-    fetch("/api/teachers")
+    fetch("/api/firebase-auth/teachers?limit=50")
       .then((res) => res.json())
       .then((data) => {
         if (data.success && Array.isArray(data.data)) {
           setOfficialTeachers(data.data);
         }
       })
-      .catch((err) => console.error("Error loading teachers:", err))
+      .catch(() => {})
       .finally(() => setLoadingTeachers(false));
-  }, []);
 
-  // Auto-fill full name when a teacher selects their profile
+    fetch("/api/firebase-auth/register")
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success && data.channels) {
+          setChannelAvailability(data.channels);
+          if (!data.channels.EMAIL && data.channels.MOBILE) {
+            setValue("otpChannel", "MOBILE");
+          }
+        }
+      })
+      .catch(() => {});
+  }, [setValue]);
+
+  // Auto-fill full name and employeeId when a teacher selects their profile
   useEffect(() => {
     if (role === "FACULTY" && selectedTeacherId && selectedTeacherId !== "") {
-      const match = officialTeachers.find((t) => t.id === selectedTeacherId);
+      const match = officialTeachers.find(
+        (t) => t.employeeId === selectedTeacherId || t.id === selectedTeacherId
+      );
       if (match) {
         setValue("name", match.name);
+        setValue("employeeId", match.employeeId || match.id);
       }
     }
   }, [role, selectedTeacherId, officialTeachers, setValue]);
@@ -109,8 +138,14 @@ export default function RegisterPage() {
   const onRegisterSubmit = async (data: RegisterForm) => {
     setLoading(true);
     setError(null);
+    setInfoMessage(null);
     try {
-      const res = await fetch("/api/register", {
+      const resolvedEmployeeId =
+        data.role === "FACULTY"
+          ? (data.employeeId || data.selectedTeacherId || "").trim()
+          : undefined;
+
+      const res = await fetch("/api/firebase-auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -124,17 +159,22 @@ export default function RegisterPage() {
           mobile: data.mobile,
           password: data.password,
           role: data.role,
-          selectedTeacherId: data.selectedTeacherId,
-          employeeId: data.employeeId
+          otpChannel: data.otpChannel,
+          employeeId: resolvedEmployeeId,
         })
       });
       const result = await res.json();
       if (result.success) {
-        setRegisteredUsername(result.username);
-        setReceivedOtp(result.otp); // Will display this to the user in this simulation
+        setRegisteredUsername(result.username || data.username);
+        setRegisteredEmail(data.email);
+        setRegisteredMobile(data.mobile);
+        setRegisteredChannel(result.otpChannel === "MOBILE" ? "MOBILE" : "EMAIL");
+        setInfoMessage(
+          result.message || "Verification OTP sent. Enter the 6-digit code to verify your account."
+        );
         setStep(2);
       } else {
-        setError(result.error);
+        setError(result.error || "Registration failed.");
       }
     } catch {
       setError("Failed to register. Please try again.");
@@ -147,8 +187,9 @@ export default function RegisterPage() {
     e.preventDefault();
     setLoading(true);
     setError(null);
+    setInfoMessage(null);
     try {
-      const res = await fetch("/api/register/verify", {
+      const res = await fetch("/api/firebase-auth/register/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -158,14 +199,46 @@ export default function RegisterPage() {
       });
       const result = await res.json();
       if (result.success) {
+        setInfoMessage(
+          result.message ||
+            "OTP verification complete. Your account remains pending until approved by the School Administrator."
+        );
         setStep(3);
       } else {
-        setError(result.error);
+        setError(result.error || "OTP verification failed.");
       }
     } catch {
       setError("OTP verification failed.");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const onResendOtp = async () => {
+    setResending(true);
+    setError(null);
+    setInfoMessage(null);
+    try {
+      const res = await fetch("/api/firebase-auth/register/resend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: registeredUsername,
+          email: registeredEmail,
+          mobile: registeredMobile,
+          otpChannel: registeredChannel,
+        }),
+      });
+      const result = await res.json();
+      if (result.success) {
+        setInfoMessage(result.message || "A fresh OTP challenge has been issued.");
+      } else {
+        setError(result.error || "Unable to resend OTP.");
+      }
+    } catch {
+      setError("Failed to request a new OTP.");
+    } finally {
+      setResending(false);
     }
   };
 
@@ -240,11 +313,12 @@ export default function RegisterPage() {
                         <label className="text-slate-600">Select Your Official Name</label>
                         <select
                           {...register("selectedTeacherId")}
+                          disabled={loadingTeachers}
                           className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl bg-white focus:outline-none focus:border-school-blue"
                         >
-                          <option value="">-- Choose Name --</option>
+                          <option value="">{loadingTeachers ? "Loading staff..." : "-- Choose Name --"}</option>
                           {officialTeachers.map((t) => (
-                            <option key={t.id} value={t.id}>
+                            <option key={t.employeeId || t.id} value={t.employeeId || t.id}>
                               {t.name} ({t.designation})
                             </option>
                           ))}
@@ -308,7 +382,7 @@ export default function RegisterPage() {
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       {/* Father's Name */}
                       <div className="flex flex-col gap-1.5">
-                        <label className="text-slate-600">Father's / Guardian's Name</label>
+                        <label className="text-slate-600">Father&apos;s / Guardian&apos;s Name</label>
                         <input
                           type="text"
                           {...register("fatherName")}
@@ -395,6 +469,56 @@ export default function RegisterPage() {
                   </div>
                 </div>
 
+                {/* Verification Method Selector: Email OR Mobile OTP */}
+                <div className="flex flex-col gap-2">
+                  <label className="text-slate-600">Verification Method (Choose Email OR Mobile OTP)</label>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setValue("otpChannel", "EMAIL")}
+                      className={`p-3 rounded-xl border text-left flex items-center gap-3 transition cursor-pointer ${
+                        otpChannel === "EMAIL"
+                          ? "border-school-blue bg-school-blue/5 text-school-blue-deep ring-1 ring-school-blue"
+                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      <Mail size={16} className="flex-shrink-0" />
+                      <div>
+                        <span className="font-extrabold block text-xs">Email OTP</span>
+                        <span className="text-[10px] text-slate-400">
+                          {channelAvailability
+                            ? channelAvailability.EMAIL
+                              ? "Send 6-digit code to Email"
+                              : "Requires server email setup"
+                            : "Verify via registered Email"}
+                        </span>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setValue("otpChannel", "MOBILE")}
+                      className={`p-3 rounded-xl border text-left flex items-center gap-3 transition cursor-pointer ${
+                        otpChannel === "MOBILE"
+                          ? "border-school-blue bg-school-blue/5 text-school-blue-deep ring-1 ring-school-blue"
+                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      <Phone size={16} className="flex-shrink-0" />
+                      <div>
+                        <span className="font-extrabold block text-xs">Mobile SMS OTP</span>
+                        <span className="text-[10px] text-slate-400">
+                          {channelAvailability
+                            ? channelAvailability.MOBILE
+                              ? "Send 6-digit SMS to Mobile"
+                              : "Requires server SMS setup"
+                            : "Verify via 10-digit Mobile"}
+                        </span>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {/* Password */}
                   <div className="flex flex-col gap-1.5">
@@ -449,10 +573,11 @@ export default function RegisterPage() {
               <div className="mb-6 p-4 bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold rounded-2xl flex flex-col gap-2">
                 <span className="flex items-center gap-1.5">
                   <ShieldCheck size={16} className="text-amber-600" />
-                  <span>OTP Code Sent to Email & Mobile!</span>
+                  <span>Verification Challenge Issued</span>
                 </span>
-                <p className="text-[10px] text-amber-600">
-                  For verification testing, please enter the simulated OTP code: <span className="font-black underline text-sm">{receivedOtp}</span>.
+                <p className="text-[11px] text-amber-700 leading-relaxed">
+                  {infoMessage ||
+                    "Please enter the 6-digit verification OTP sent to your registered contact. Valid for 5 minutes."}
                 </p>
               </div>
 
@@ -475,8 +600,17 @@ export default function RegisterPage() {
                   disabled={loading}
                   className="bg-school-blue hover:bg-school-blue-deep text-white font-bold py-3.5 rounded-xl transition duration-300 shadow-md flex items-center justify-center gap-1.5 hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50"
                 >
-                  <span>{loading ? "Verifying..." : "Verify OTP & Create Account"}</span>
+                  <span>{loading ? "Verifying..." : "Verify OTP & Submit Registration"}</span>
                   <ArrowRight size={14} />
+                </button>
+
+                <button
+                  type="button"
+                  disabled={resending}
+                  onClick={onResendOtp}
+                  className="text-school-blue hover:underline font-bold text-xs py-1 disabled:opacity-50"
+                >
+                  {resending ? "Resending OTP..." : "Didn't receive code? Resend OTP"}
                 </button>
               </form>
             </motion.div>
@@ -491,12 +625,11 @@ export default function RegisterPage() {
             >
               <CheckCircle size={48} className="text-emerald-500" />
               <h3 className="font-extrabold text-slate-800 text-lg">
-                {role === "STUDENT" ? "Registration Submitted!" : "Account Verified & Active!"}
+                Registration Submitted!
               </h3>
               <p className="text-xs text-slate-500 font-medium max-w-sm leading-relaxed">
-                {role === "STUDENT" 
-                  ? "Your registration has been submitted successfully and is awaiting approval from the school administrator."
-                  : "Your portal profile is successfully registered and approved. You can now access your dashboard using your username and password."}
+                {infoMessage ||
+                  "OTP verification complete. Your account remains pending until approved by the School Administrator."}
               </p>
               <Link
                 href="/login"
@@ -515,74 +648,6 @@ export default function RegisterPage() {
           </Link>
         </div>
       </motion.div>
-
-      {/* Simulated Smartphone for SMS OTP Notification */}
-      {step === 2 && (
-        <motion.div
-          initial={{ opacity: 0, y: 100, scale: 0.8 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          transition={{ type: "spring", stiffness: 100 }}
-          className="fixed bottom-6 right-6 z-50 w-72 h-[450px] bg-slate-900 rounded-[45px] border-8 border-slate-800 shadow-2xl overflow-hidden hidden lg:flex flex-col select-none"
-        >
-          {/* Status Bar / Notch */}
-          <div className="absolute top-0 inset-x-0 h-6 bg-slate-950 flex items-center justify-between px-6 z-20">
-            <span className="text-[9px] font-bold text-white">9:41</span>
-            <div className="w-16 h-3 bg-black rounded-b-md mx-auto absolute top-0 left-1/2 -translate-x-1/2" />
-            <div className="flex gap-1 items-center">
-              <div className="w-4 h-2 border border-white rounded-[2px] p-[1px] flex items-center">
-                <div className="w-full h-full bg-white rounded-[1px]" />
-              </div>
-            </div>
-          </div>
-
-          {/* Screen Content */}
-          <div className="flex-1 bg-slate-950 pt-8 p-4 flex flex-col justify-start relative">
-            <div className="absolute inset-0 bg-cover bg-center opacity-40 bg-[url('https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=500')]" />
-            <div className="absolute inset-0 bg-black/30" />
-
-            {/* Lock Screen Time */}
-            <div className="text-center text-white relative z-10 my-4">
-              <h1 className="text-4xl font-extrabold tracking-tight">09:41</h1>
-              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-300 mt-1">Sunday, 19 July</p>
-            </div>
-
-            {/* SMS Notification Banner */}
-            <motion.div
-              initial={{ opacity: 0, y: -50, scale: 0.9 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              transition={{ delay: 1, type: "spring", stiffness: 120 }}
-              className="mt-6 p-3.5 bg-white/90 backdrop-blur-md rounded-2xl shadow-lg border border-white/20 relative z-10 flex gap-2.5 items-start cursor-pointer hover:bg-white transition"
-              onClick={() => {
-                setEnteredOtp(receivedOtp);
-              }}
-            >
-              <div className="p-2 bg-green-500 text-white rounded-lg flex-shrink-0">
-                <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
-                  <path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z"/>
-                </svg>
-              </div>
-              <div className="flex-1 text-[11px] font-semibold text-slate-800">
-                <div className="flex justify-between items-center">
-                  <span className="font-extrabold text-slate-900 uppercase text-[9px] tracking-wider">MESSAGES</span>
-                  <span className="text-[9px] text-slate-400 font-bold">now</span>
-                </div>
-                <h4 className="font-bold text-slate-900 mt-1 text-left">MD-KJHS</h4>
-                <p className="text-slate-600 mt-0.5 text-justify text-[10px] leading-relaxed">
-                  Your Kaluha Jagadishpur High School Portal verification OTP is <span className="font-black text-school-blue underline">{receivedOtp}</span>. Valid for 5 minutes.
-                </p>
-                <div className="text-school-blue text-[9px] font-black uppercase mt-1.5 text-right hover:underline">
-                  ⚡ Click to autofill code
-                </div>
-              </div>
-            </motion.div>
-          </div>
-
-          {/* Home Indicator Bar */}
-          <div className="h-6 bg-slate-950 flex items-center justify-center relative z-20">
-            <div className="w-24 h-1 bg-white/60 rounded-full" />
-          </div>
-        </motion.div>
-      )}
     </div>
   );
 }

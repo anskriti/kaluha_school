@@ -13,7 +13,7 @@ export default function StudentHomework() {
 
   useEffect(() => {
     setLoading(true);
-    fetch(`/api/homework?className=${selectedClass}`)
+    fetch(`/api/firebase-auth/homework?className=${encodeURIComponent(selectedClass)}`)
       .then((res) => res.json())
       .then((data) => {
         if (data.success && Array.isArray(data.data)) {

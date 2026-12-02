@@ -41,8 +41,8 @@ export default function LoginPage() {
       } else {
         router.push("/");
       }
-    } catch (err: any) {
-      setError(err.message || "Invalid username or password.");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Invalid username/email or password.");
     } finally {
       setLoading(false);
     }
