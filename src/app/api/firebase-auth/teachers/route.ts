@@ -91,6 +91,13 @@ export async function GET(req: NextRequest) {
     if (err instanceof FacultyDirectoryLinkError && err.code === "INVALID_INPUT") {
       return NextResponse.json({ success: false, error: err.message }, { status: 400 });
     }
+    console.error("[TEACHER_DIRECTORY_GET_ERROR]", {
+      name: err instanceof Error ? err.name : "UnknownError",
+      message: err instanceof Error ? err.message : String(err),
+      code: typeof err === "object" && err !== null && "code" in err
+        ? String(err.code)
+        : undefined,
+    });
     return NextResponse.json(
       { success: false, error: "Failed to load teacher directory" },
       { status: 500 }
