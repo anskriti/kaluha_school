@@ -91,15 +91,51 @@ export async function GET(req: NextRequest) {
     if (err instanceof FacultyDirectoryLinkError && err.code === "INVALID_INPUT") {
       return NextResponse.json({ success: false, error: err.message }, { status: 400 });
     }
-    console.error("[TEACHER_DIRECTORY_GET_ERROR]", {
-      name: err instanceof Error ? err.name : "UnknownError",
-      message: err instanceof Error ? err.message : String(err),
-      code: typeof err === "object" && err !== null && "code" in err
+    const sensitiveEnvValues = Object.entries(process.env)
+      .filter(
+        ([envKey, envVal]) =>
+          typeof envVal === "string" &&
+          envVal.length >= 6 &&
+          /(KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL|EMAIL|PRIVATE)/i.test(envKey)
+      )
+      .flatMap(([, envVal]) => {
+        const raw = envVal as string;
+        const normalized = raw.replace(/\\n/g, "\n");
+        return normalized !== raw ? [raw, normalized] : [raw];
+      });
+    const sensitivePattern =
+      /-----BEGIN|PRIVATE KEY|MII[A-Za-z0-9+/=]{16,}|AIza[0-9A-Za-z_-]{10,}|ya29\.|eyJ[A-Za-z0-9_-]{8,}\.|Bearer\s+\S+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|(private_key|privateKey|password|secret|credential|api[_-]?key|token)\s*[:=]\s*\S+/i;
+    const isSensitive = (val: string) =>
+      sensitivePattern.test(val) || sensitiveEnvValues.some((secret) => val.includes(secret));
+    const sanitizeLabel = (val: string, fallback: string) => {
+      const clean = val.split(/\r?\n/)[0]?.trim() || fallback;
+      return isSensitive(val) ? "Redacted" : clean.slice(0, 64);
+    };
+
+    const name = sanitizeLabel(err instanceof Error ? err.name : "UnknownError", "UnknownError");
+    const rawCode =
+      typeof err === "object" && err !== null && "code" in err && err.code !== undefined
         ? String(err.code)
-        : undefined,
-    });
+        : undefined;
+    const code = rawCode !== undefined ? sanitizeLabel(rawCode, "UNKNOWN") : undefined;
+    const rawMessage = err instanceof Error ? err.message : String(err);
+    const firstLine = rawMessage.split(/\r?\n/)[0]?.trim() || "Unexpected server error";
+    const message = isSensitive(rawMessage)
+      ? "Sensitive error details redacted"
+      : firstLine.slice(0, 200);
+    const diagnostic = {
+      name,
+      ...(code !== undefined ? { code } : {}),
+      message,
+    };
+
+    console.error("[TEACHER_DIRECTORY_GET_ERROR]", diagnostic);
     return NextResponse.json(
-      { success: false, error: "Failed to load teacher directory" },
+      {
+        success: false,
+        error: "Failed to load teacher directory",
+        diagnostic,
+      },
       { status: 500 }
     );
   }
